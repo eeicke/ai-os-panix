@@ -76,3 +76,19 @@ interrupt_common:
     call fatal_interrupt
     ud2
 .section .note.GNU-stack,"",@progbits
+
+.text
+.global pit_interrupt
+pit_interrupt:
+    # IRQ0 has no error code. IRETQ restores the interrupted flags.
+    pushq %rax
+    incq pit_ticks(%rip)
+    movb $0x20, %al
+    outb %al, $0x20
+    popq %rax
+    iretq
+
+.global spurious_irq7
+spurious_irq7:
+    # IRQ7 is masked. A spurious master PIC interrupt needs no EOI.
+    iretq

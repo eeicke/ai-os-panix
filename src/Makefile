@@ -40,11 +40,13 @@ KERNEL_FLAGS := -Iinclude -Ikernel -ffreestanding -fno-pie -mno-red-zone \
 
 build/kernel.elf: kernel/main.c
 build/test-vmm.elf: tests/vmm.c
+build/test-timer.elf: tests/timer.c
 FAULT_KERNELS := $(addprefix build/fault-,de.elf ud.elf gp.elf pf.elf)
 $(FAULT_KERNELS): tests/exceptions.c
 $(FAULT_KERNELS): KERNEL_FLAGS += -DFAULT_$(patsubst fault-%,%,$(basename $(notdir $@)))
-build/kernel.elf build/test-vmm.elf $(FAULT_KERNELS): $(ARCH_DIR)/entry.S $(ARCH_DIR)/serial.c \
+build/kernel.elf build/test-vmm.elf build/test-timer.elf $(FAULT_KERNELS): $(ARCH_DIR)/entry.S $(ARCH_DIR)/serial.c \
                   kernel/pmm.c kernel/pmm.h kernel/log.c kernel/log.h \
+                  kernel/timer.h $(ARCH_DIR)/pit.c \
                   kernel/panic.c kernel/panic.h \
                   kernel/vmm.h $(ARCH_DIR)/vmm.c \
                   $(ARCH_DIR)/tables.c $(ARCH_DIR)/exceptions.c $(ARCH_DIR)/interrupts.S \
@@ -64,16 +66,16 @@ test:
 # Keep terminal input and Ctrl+C with the test runner.
 test_qemu = $(call run_qemu,$(1)) -display none -monitor none -serial stdio
 
-.PHONY: test-vmm
-test-vmm: $(IMAGE) build/test-vmm.elf
-	cp $(IMAGE) build/test-vmm.img
-	mcopy -o -i build/test-vmm.img build/test-vmm.elf ::/kernel.elf
-	@echo "Booting VMM tests in QEMU (20s timeout, Ctrl+C to stop)..."
-	timeout --foreground 20 $(call test_qemu,build/test-vmm.img) -device isa-debug-exit,iobase=0xf4,iosize=1 </dev/null; \
+.PHONY: test-vmm test-timer
+test-vmm test-timer: test-%: $(IMAGE) build/test-%.elf
+	cp $(IMAGE) build/$@.img
+	mcopy -o -i build/$@.img build/$@.elf ::/kernel.elf
+	@echo "Booting $* tests in QEMU (20s timeout, Ctrl+C to stop)..."
+	timeout --foreground 20 $(call test_qemu,build/$@.img) -device isa-debug-exit,iobase=0xf4,iosize=1 </dev/null; \
 	case $$? in \
 	    33) ;; \
-	    124) echo "VMM tests timed out after 20s" >&2; exit 1 ;; \
-	    *) echo "VMM tests failed (exit $$?)" >&2; exit 1 ;; \
+	    124) echo "$* tests timed out after 20s" >&2; exit 1 ;; \
+	    *) echo "$* tests failed (exit $$?)" >&2; exit 1 ;; \
 	esac
 
 .PHONY: test-exceptions
