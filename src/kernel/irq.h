@@ -1,5 +1,12 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
+
+// Restore the previous interrupt enable state on this CPU.
+uint64_t irq_save(void);
+void irq_restore(uint64_t flags);
+void irq_enable(void);
+bool irq_in_handler(void);
 
 // One handler per device line. Registration leaves the line masked.
 // Handlers run with interrupts disabled. Service the device before returning;

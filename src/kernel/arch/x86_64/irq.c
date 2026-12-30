@@ -10,17 +10,29 @@ static bool valid(unsigned line)
 }
 
 // Serialize changes on the boot CPU without enabling interrupts during setup.
-static uint64_t irq_save(void)
+uint64_t irq_save(void)
 {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
     return flags;
 }
 
-static void irq_restore(uint64_t flags)
+void irq_enable(void)
+{
+    __asm__ volatile ("sti" ::: "memory");
+}
+
+static unsigned depth;
+
+bool irq_in_handler(void)
+{
+    return depth != 0;
+}
+
+void irq_restore(uint64_t flags)
 {
     if (flags & (1u << 9))
-        __asm__ volatile ("sti" ::: "memory");
+        irq_enable();
 }
 
 bool irq_register(unsigned line, irq_handler handler)
@@ -74,9 +86,11 @@ void irq_dispatch(unsigned line)
 {
     if (pic_spurious(line))
         return;
+    ++depth;
     if (handlers[line])
         handlers[line](line);
     else
         pic_set_mask(line, true);
     pic_eoi(line);
+    --depth;
 }

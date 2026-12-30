@@ -4,6 +4,8 @@
 
 // Kernel-only, single CPU. The architecture reserves [BASE, END) for mappings.
 #define VMM_BASE UINT64_C(0xffffc00000000000)
+// The scheduler reserves the top of this window for guarded thread stacks.
+// See stack_base in scheduler.c for the slot layout.
 #define VMM_END  UINT64_C(0xffffe00000000000)
 
 enum {

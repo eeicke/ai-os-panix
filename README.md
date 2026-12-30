@@ -39,6 +39,7 @@ Run these commands from `src/`.
 | `make build` | Build the OS image. |
 | `make run` | Boot in QEMU with a serial terminal. |
 | `make run-gui` | Open the QEMU display and mirror console output to the terminal. |
+| `make -s test-scheduler` | Verify cooperative kernel threads, register preservation and stack cleanup in QEMU. |
 | `make -s test-timer` | Verify repeated PIT interrupts in QEMU and exit automatically. |
 | `make -s test-irq` | Test PIC routing, masking and IRQ handlers with the PIT and RTC in QEMU. |
 | `make -s test-keyboard` | Verify PS/2 and serial input with the normal kernel image. |
