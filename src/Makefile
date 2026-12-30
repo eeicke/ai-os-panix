@@ -47,6 +47,7 @@ $(FAULT_KERNELS): tests/exceptions.c
 $(FAULT_KERNELS): KERNEL_FLAGS += -DFAULT_$(patsubst fault-%,%,$(basename $(notdir $@)))
 build/kernel.elf build/test-vmm.elf build/test-timer.elf build/test-irq.elf $(FAULT_KERNELS): $(ARCH_DIR)/entry.S $(ARCH_DIR)/serial.c \
                   kernel/pmm.c kernel/pmm.h kernel/log.c kernel/log.h \
+                  kernel/keyboard.h $(ARCH_DIR)/keyboard.c \
                   kernel/irq.h $(ARCH_DIR)/irq.c $(ARCH_DIR)/io.h \
                   $(ARCH_DIR)/pic.c $(ARCH_DIR)/pic.h \
                   kernel/timer.h $(ARCH_DIR)/pit.c \
@@ -89,3 +90,8 @@ build/fault-%.check: build/fault-%.elf $(IMAGE)
 	mcopy -o -i build/fault-$*.img $< ::/kernel.elf
 	@echo "Booting $* exception test in QEMU (20s timeout, Ctrl+C to stop)..."
 	python3 tests/check_exception.py $* $(call test_qemu,build/fault-$*.img) </dev/null
+
+.PHONY: test-keyboard
+test-keyboard: $(IMAGE)
+	@echo "Booting keyboard tests in QEMU (20s timeout, Ctrl+C to stop)..."
+	python3 tests/keyboard.py $(call run_qemu,$(IMAGE))

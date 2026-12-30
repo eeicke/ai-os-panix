@@ -1,3 +1,4 @@
+#include "keyboard.h"
 #include "bootinfo.h"
 #include "log.h"
 #include "panic.h"
@@ -20,6 +21,27 @@ void kernel_main(const struct boot_info *boot)
     timer_init();
     timer_wait_ticks(2);
     log_info("Timer running");
-    for (;;)
-        timer_wait_ticks(TIMER_HZ);
+    if (!keyboard_init())
+        log_warn("PS/2 keyboard unavailable, using serial input");
+    log_info("Console ready");
+    unsigned column = 0;
+    for (;;) {
+        char ch = keyboard_read();
+        if (!ch)
+            ch = serial_read();
+        if (!ch) {
+            timer_wait_ticks(1);
+        } else if (ch == '\r' || ch == '\n') {
+            serial_write("\r\n");
+            column = 0;
+        } else if (ch == '\b' || ch == 127) {
+            if (column) {
+                serial_write("\b \b");
+                --column;
+            }
+        } else if (ch >= ' ' && ch <= '~') {
+            serial_write((char[]){ch, 0});
+            ++column;
+        }
+    }
 }

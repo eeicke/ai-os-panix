@@ -40,3 +40,9 @@ The Makefile in `./src/` will initially provide two targets. Run these commands 
 | `make run` | Build the OS image and boot it in QEMU. |
 | `make -s test-timer` | Verify repeated PIT interrupts in QEMU and exit automatically. |
 | `make -s test-irq` | Test PIC routing, masking and IRQ handlers with the PIT and RTC in QEMU. |
+| `make -s test-keyboard` | Verify PS/2 and serial input with the normal kernel image. |
+
+After `make run` prints `Console ready`, type in the terminal to see characters
+echoed over COM1. Enter starts a new line and Backspace erases a character.
+Press Ctrl+A, then X to quit QEMU. The console echoes text without executing
+commands. The PS/2 driver also accepts US-layout keyboard input through IRQ1.

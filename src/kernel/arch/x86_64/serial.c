@@ -1,3 +1,4 @@
+#include "io.h"
 #include "platform.h"
 
 #define COM1 0x3f8
@@ -27,4 +28,9 @@ void serial_write(const char *text)
         } while (!(status & 0x20));
         write_register(0, *text++);
     }
+}
+
+char serial_read(void)
+{
+    return (inb(COM1 + 5) & 1) ? inb(COM1) : 0;
 }
