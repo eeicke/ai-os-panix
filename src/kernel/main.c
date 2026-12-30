@@ -11,6 +11,8 @@ void kernel_main(const struct boot_info *boot)
 {
     platform_init();
     log_debug("Platform initialized");
+    if (boot->framebuffer.pixel_format != PIXEL_NONE)
+        log_hex(LOG_INFO, "Framebuffer base", boot->framebuffer.base_address);
     if (!pmm_init(boot))
         panic("No usable physical memory");
     log_debug("Physical page allocator initialized");

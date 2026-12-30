@@ -12,7 +12,7 @@ int main(void)
         {2, (uintptr_t)ram[11], 0, 2},
         {7, (uintptr_t)ram[13], 0, 3},
     };
-    struct boot_info boot = {map, sizeof(map), sizeof(map[0]), 1};
+    struct boot_info boot = {map, sizeof(map), sizeof(map[0]), 1, {0}};
     assert(pmm_init(&boot));
     assert(!page_free(0));
     assert(!page_free((uintptr_t)ram[1]));

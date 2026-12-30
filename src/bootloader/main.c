@@ -103,9 +103,47 @@ static EFI_STATUS load_kernel(EFI_FILE_HANDLE file, EFI_BOOT_SERVICES *bs,
     return *entry ? EFI_SUCCESS : EFI_LOAD_ERROR;
 }
 
+static struct framebuffer get_framebuffer(EFI_BOOT_SERVICES *bs)
+{
+    EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
+    if (EFI_ERROR(bs->LocateProtocol(&guid, NULL, (void **)&gop)) ||
+        !gop->Mode || !gop->Mode->Info)
+        return (struct framebuffer){0};
+
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode = gop->Mode;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = mode->Info;
+    enum pixel_format format;
+    switch (info->PixelFormat) {
+    case PixelRedGreenBlueReserved8BitPerColor:
+        format = PIXEL_RGBX;
+        break;
+    case PixelBlueGreenRedReserved8BitPerColor:
+        format = PIXEL_BGRX;
+        break;
+    default:
+        return (struct framebuffer){0};
+    }
+
+    if (!mode->FrameBufferBase || !info->HorizontalResolution ||
+        !info->VerticalResolution || info->PixelsPerScanLine < info->HorizontalResolution ||
+        (uint64_t)info->PixelsPerScanLine * info->VerticalResolution > mode->FrameBufferSize / 4)
+        return (struct framebuffer){0};
+
+    return (struct framebuffer){
+        .base_address = mode->FrameBufferBase,
+        .size = mode->FrameBufferSize,
+        .width = info->HorizontalResolution,
+        .height = info->VerticalResolution,
+        .pixels_per_scanline = info->PixelsPerScanLine,
+        .pixel_format = format,
+    };
+}
+
 static EFI_STATUS start_kernel(EFI_HANDLE image, EFI_BOOT_SERVICES *bs,
                                kernel_entry entry)
 {
+    boot.framebuffer = get_framebuffer(bs);
     UINTN size = 0, key, stride;
     UINT32 version;
     EFI_MEMORY_DESCRIPTOR *map = NULL;
@@ -123,7 +161,10 @@ static EFI_STATUS start_kernel(EFI_HANDLE image, EFI_BOOT_SERVICES *bs,
         status = bs->GetMemoryMap(&size, map, &key, &stride, &version);
         if (EFI_ERROR(status))
             return status;
-        boot = (struct boot_info){map, size, stride, version};
+        boot.memory_map = map;
+        boot.map_size = size;
+        boot.descriptor_size = stride;
+        boot.descriptor_version = version;
         status = bs->ExitBootServices(image, key);
         if (status != EFI_INVALID_PARAMETER)
             break;
