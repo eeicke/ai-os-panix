@@ -6,7 +6,7 @@ We both spent time sharpening our skills back then by trying to implement variou
 
 # Panix and AI
 
-This is an experiment to see what kind of OS I can create by letting Agents do 100% of the coding and sometimes decision making. Instead of one shotting it I am going to prompt it pieace by piece. 
+This is an experiment to see what kind of OS I can create by letting agents do 100% of the coding and, sometimes, the decision-making. Instead of one-shotting it, I’m going to prompt it piece by piece.
 
 So far the models used:
 
