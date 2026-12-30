@@ -9,10 +9,10 @@ build: $(IMAGE)
 
 run_qemu = qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(OVMF_DIR)/OVMF_CODE_4M.fd \
 	    -drive if=pflash,format=raw,snapshot=on,file=$(OVMF_DIR)/OVMF_VARS_4M.fd \
-	    -nographic -drive format=raw,snapshot=on,file=$(1)
+	    -drive format=raw,snapshot=on,file=$(1)
 
 run: build
-	$(call run_qemu,$(IMAGE))
+	$(call run_qemu,$(IMAGE)) -nographic
 
 build/main.o: bootloader/main.c include/bootinfo.h Makefile
 	mkdir -p build
@@ -40,11 +40,14 @@ KERNEL_FLAGS := -Iinclude -Ikernel -ffreestanding -fno-pie -mno-red-zone \
 
 build/kernel.elf: kernel/main.c
 build/test-vmm.elf: tests/vmm.c
-build/kernel.elf build/test-vmm.elf: $(ARCH_DIR)/entry.S $(ARCH_DIR)/serial.c \
+FAULT_KERNELS := $(addprefix build/fault-,de.elf ud.elf gp.elf pf.elf)
+$(FAULT_KERNELS): tests/exceptions.c
+$(FAULT_KERNELS): KERNEL_FLAGS += -DFAULT_$(patsubst fault-%,%,$(basename $(notdir $@)))
+build/kernel.elf build/test-vmm.elf $(FAULT_KERNELS): $(ARCH_DIR)/entry.S $(ARCH_DIR)/serial.c \
                   kernel/pmm.c kernel/pmm.h kernel/log.c kernel/log.h \
                   kernel/panic.c kernel/panic.h \
                   kernel/vmm.h $(ARCH_DIR)/vmm.c \
-                  $(ARCH_DIR)/tables.c $(ARCH_DIR)/interrupts.S \
+                  $(ARCH_DIR)/tables.c $(ARCH_DIR)/exceptions.c $(ARCH_DIR)/interrupts.S \
                   kernel/platform.h include/bootinfo.h $(ARCH_DIR)/linker.ld Makefile
 	mkdir -p build
 	gcc $(KERNEL_FLAGS) -nostdlib -no-pie -Wl,--build-id=none \
@@ -58,8 +61,26 @@ test:
 	gcc -Ikernel -Wall -Wextra tests/log.c kernel/log.c -o build/test-log
 	./build/test-log
 
+# Keep terminal input and Ctrl+C with the test runner.
+test_qemu = $(call run_qemu,$(1)) -display none -monitor none -serial stdio
+
 .PHONY: test-vmm
 test-vmm: $(IMAGE) build/test-vmm.elf
 	cp $(IMAGE) build/test-vmm.img
 	mcopy -o -i build/test-vmm.img build/test-vmm.elf ::/kernel.elf
-	timeout 20 $(call run_qemu,build/test-vmm.img) -device isa-debug-exit,iobase=0xf4,iosize=1; test $$? -eq 33
+	@echo "Booting VMM tests in QEMU (20s timeout, Ctrl+C to stop)..."
+	timeout --foreground 20 $(call test_qemu,build/test-vmm.img) -device isa-debug-exit,iobase=0xf4,iosize=1 </dev/null; \
+	case $$? in \
+	    33) ;; \
+	    124) echo "VMM tests timed out after 20s" >&2; exit 1 ;; \
+	    *) echo "VMM tests failed (exit $$?)" >&2; exit 1 ;; \
+	esac
+
+.PHONY: test-exceptions
+test-exceptions: $(FAULT_KERNELS:.elf=.check)
+
+build/fault-%.check: build/fault-%.elf $(IMAGE)
+	cp $(IMAGE) build/fault-$*.img
+	mcopy -o -i build/fault-$*.img $< ::/kernel.elf
+	@echo "Booting $* exception test in QEMU (20s timeout, Ctrl+C to stop)..."
+	python3 tests/check_exception.py $* $(call test_qemu,build/fault-$*.img) </dev/null
