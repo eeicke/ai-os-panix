@@ -1,3 +1,4 @@
+#include "console.h"
 #include "keyboard.h"
 #include "bootinfo.h"
 #include "log.h"
@@ -10,6 +11,7 @@
 void kernel_main(const struct boot_info *boot)
 {
     platform_init();
+    console_init(&boot->framebuffer);
     log_debug("Platform initialized");
     if (boot->framebuffer.pixel_format != PIXEL_NONE)
         log_hex(LOG_INFO, "Framebuffer base", boot->framebuffer.base_address);
@@ -34,15 +36,15 @@ void kernel_main(const struct boot_info *boot)
         if (!ch) {
             timer_wait_ticks(1);
         } else if (ch == '\r' || ch == '\n') {
-            serial_write("\r\n");
+            console_write("\r\n");
             column = 0;
         } else if (ch == '\b' || ch == 127) {
             if (column) {
-                serial_write("\b \b");
+                console_write("\b \b");
                 --column;
             }
         } else if (ch >= ' ' && ch <= '~') {
-            serial_write((char[]){ch, 0});
+            console_write((char[]){ch, 0});
             ++column;
         }
     }

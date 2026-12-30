@@ -32,12 +32,13 @@ Design the kernel from the start so we can compile the same core for other CPU a
 
 ## Build and run
 
-The Makefile in `./src/` will initially provide two targets. Run these commands from that directory.
+Run these commands from `src/`.
 
 | Command | Action |
 | --- | --- |
 | `make build` | Build the OS image. |
-| `make run` | Build the OS image and boot it in QEMU. |
+| `make run` | Boot in QEMU with a serial terminal. |
+| `make run-gui` | Open the QEMU display and mirror console output to the terminal. |
 | `make -s test-timer` | Verify repeated PIT interrupts in QEMU and exit automatically. |
 | `make -s test-irq` | Test PIC routing, masking and IRQ handlers with the PIT and RTC in QEMU. |
 | `make -s test-keyboard` | Verify PS/2 and serial input with the normal kernel image. |
@@ -46,3 +47,8 @@ After `make run` prints `Console ready`, type in the terminal to see characters
 echoed over COM1. Enter starts a new line and Backspace erases a character.
 Press Ctrl+A, then X to quit QEMU. The console echoes text without executing
 commands. The PS/2 driver also accepts US-layout keyboard input through IRQ1.
+
+With `make run-gui`, type in the QEMU window or the serial terminal. The
+framebuffer console displays printable ASCII, wraps and scrolls automatically,
+and shows an underline cursor. It uses the firmware's current RGBX or BGRX
+mode. If neither is available, the serial console still works.

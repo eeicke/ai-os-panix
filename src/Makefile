@@ -46,6 +46,7 @@ FAULT_KERNELS := $(addprefix build/fault-,de.elf ud.elf gp.elf pf.elf)
 $(FAULT_KERNELS): tests/exceptions.c
 $(FAULT_KERNELS): KERNEL_FLAGS += -DFAULT_$(patsubst fault-%,%,$(basename $(notdir $@)))
 build/kernel.elf build/test-vmm.elf build/test-timer.elf build/test-irq.elf $(FAULT_KERNELS): $(ARCH_DIR)/entry.S $(ARCH_DIR)/serial.c \
+                  kernel/console.c kernel/console.h kernel/font.h \
                   kernel/pmm.c kernel/pmm.h kernel/log.c kernel/log.h \
                   kernel/keyboard.h $(ARCH_DIR)/keyboard.c \
                   kernel/irq.h $(ARCH_DIR)/irq.c $(ARCH_DIR)/io.h \
@@ -64,8 +65,10 @@ test:
 	mkdir -p build
 	gcc -Iinclude -Ikernel -Wall -Wextra tests/pmm.c kernel/pmm.c -o build/test-pmm
 	./build/test-pmm
-	gcc -Ikernel -Wall -Wextra tests/log.c kernel/log.c -o build/test-log
+	gcc -Iinclude -Ikernel -Wall -Wextra tests/log.c kernel/log.c kernel/console.c -o build/test-log
 	./build/test-log
+	gcc -Iinclude -Ikernel -Wall -Wextra tests/console.c kernel/console.c -o build/test-console
+	./build/test-console
 
 # Keep terminal input and Ctrl+C with the test runner.
 test_qemu = $(call run_qemu,$(1)) -display none -monitor none -serial stdio
@@ -95,3 +98,7 @@ build/fault-%.check: build/fault-%.elf $(IMAGE)
 test-keyboard: $(IMAGE)
 	@echo "Booting keyboard tests in QEMU (20s timeout, Ctrl+C to stop)..."
 	python3 tests/keyboard.py $(call run_qemu,$(IMAGE))
+
+.PHONY: run-gui
+run-gui: build
+	$(call run_qemu,$(IMAGE)) -serial stdio

@@ -1,5 +1,5 @@
+#include "console.h"
 #include "log.h"
-#include "platform.h"
 
 static enum log_level minimum_level = LOG_INFO;
 
@@ -21,10 +21,10 @@ static void write_line(enum log_level level, const char *message, const char *su
     if ((unsigned)level > LOG_PANIC || level < minimum_level)
         return;
 
-    serial_write(prefixes[level]);
-    serial_write(message);
-    serial_write(suffix);
-    serial_write("\r\n");
+    console_write(prefixes[level]);
+    console_write(message);
+    console_write(suffix);
+    console_write("\r\n");
 }
 
 void log_write(enum log_level level, const char *message)

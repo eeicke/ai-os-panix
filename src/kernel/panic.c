@@ -1,3 +1,4 @@
+#include "console.h"
 #include "panic.h"
 #include "log.h"
 #include "platform.h"
@@ -7,9 +8,9 @@ _Noreturn void panic_at(const char *message, const char *location, const char *f
     platform_disable_interrupts();
     log_write(LOG_PANIC, message);
     log_write(LOG_PANIC, location);
-    serial_write("[PANIC] Function: ");
-    serial_write(function);
-    serial_write("\r\n");
+    console_write("[PANIC] Function: ");
+    console_write(function);
+    console_write("\r\n");
     panic_halt();
 }
 
