@@ -39,3 +39,4 @@ The Makefile in `./src/` will initially provide two targets. Run these commands 
 | `make build` | Build the OS image. |
 | `make run` | Build the OS image and boot it in QEMU. |
 | `make -s test-timer` | Verify repeated PIT interrupts in QEMU and exit automatically. |
+| `make -s test-irq` | Test PIC routing, masking and IRQ handlers with the PIT and RTC in QEMU. |

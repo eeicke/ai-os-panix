@@ -1,3 +1,4 @@
+#include "pic.h"
 #include <stdint.h>
 #include "platform.h"
 
@@ -20,8 +21,6 @@ _Static_assert(sizeof(struct interrupt_gate) == 16, "invalid IDT gate size");
 
 static struct interrupt_gate idt[256] __attribute__((aligned(16)));
 extern const uintptr_t interrupt_stubs[256];
-extern void pit_interrupt(void);
-extern void spurious_irq7(void);
 extern void load_tables(const struct table_pointer *idtr);
 
 void platform_init(void)
@@ -29,10 +28,6 @@ void platform_init(void)
     serial_init();
     for (unsigned i = 0; i < 256; ++i) {
         uintptr_t address = interrupt_stubs[i];
-        if (i == 0x20)
-            address = (uintptr_t)pit_interrupt;
-        if (i == 0x27)
-            address = (uintptr_t)spurious_irq7;
         idt[i] = (struct interrupt_gate){
             .offset_low = address,
             .selector = 0x08, // Kernel code segment in interrupts.S
@@ -43,4 +38,5 @@ void platform_init(void)
     }
     const struct table_pointer idtr = {sizeof(idt) - 1, (uintptr_t)idt};
     load_tables(&idtr);
+    pic_init();
 }

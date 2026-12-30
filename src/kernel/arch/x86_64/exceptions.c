@@ -1,3 +1,4 @@
+#include "pic.h"
 #include "log.h"
 #include "panic.h"
 
@@ -44,7 +45,7 @@ struct interrupt_frame {
     uint64_t vector, error, rip, cs, rflags, rsp, ss;
 };
 
-_Noreturn void fatal_interrupt(const struct interrupt_frame *frame)
+static _Noreturn void fatal_interrupt(const struct interrupt_frame *frame)
 {
     static const char *const names[] = {
         "RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "RBP",
@@ -77,4 +78,13 @@ _Noreturn void fatal_interrupt(const struct interrupt_frame *frame)
     for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
         log_hex(LOG_PANIC, names[i], frame->gpr[i]);
     panic_halt();
+}
+
+void interrupt_dispatch(const struct interrupt_frame *frame)
+{
+    if (frame->vector >= PIC_VECTOR && frame->vector < PIC_VECTOR + PIC_LINES) {
+        irq_dispatch(frame->vector - PIC_VECTOR);
+        return;
+    }
+    fatal_interrupt(frame);
 }

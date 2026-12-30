@@ -71,24 +71,26 @@ interrupt_common:
     pushq %rcx
     pushq %rbx
     pushq %rax
+    mov %rsp, %rbx
     mov %rsp, %rdi
     and $-16, %rsp
-    call fatal_interrupt
-    ud2
-.section .note.GNU-stack,"",@progbits
-
-.text
-.global pit_interrupt
-pit_interrupt:
-    # IRQ0 has no error code. IRETQ restores the interrupted flags.
-    pushq %rax
-    incq pit_ticks(%rip)
-    movb $0x20, %al
-    outb %al, $0x20
+    call interrupt_dispatch
+    mov %rbx, %rsp
     popq %rax
+    popq %rbx
+    popq %rcx
+    popq %rdx
+    popq %rsi
+    popq %rdi
+    popq %rbp
+    popq %r8
+    popq %r9
+    popq %r10
+    popq %r11
+    popq %r12
+    popq %r13
+    popq %r14
+    popq %r15
+    add $16, %rsp  # Discard vector and normalized error code.
     iretq
-
-.global spurious_irq7
-spurious_irq7:
-    # IRQ7 is masked. A spurious master PIC interrupt needs no EOI.
-    iretq
+.section .note.GNU-stack,"",@progbits
