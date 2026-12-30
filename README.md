@@ -1,0 +1,40 @@
+# Panix upfront full disclosure.
+
+I can't take credit for the name Panix. The name came from my good friend Tobin Titus way back in the day (an inside joke).
+
+We both spent time sharpening our skills back then by trying to implement various toy operating systems. Always worried that we were falling behind, along with the anxiety that came with it, Tobin came up with the name Panix for the OS we might someday build.
+
+# Panix and AI
+
+This is an experiment to see what kind of OS I can create by letting Agents do 100% of the coding and sometimes decision making. Instead of one shotting it I am going to prompt it pieace by piece. 
+
+So far the models used:
+
+- GPT-6.3 Astra
+
+# Panix project plan
+
+Panix is a hobby operating system initially targeting 64-bit x86 (x86_64). We will write it in C, using assembly where needed. We will write our own UEFI bootloader and use QEMU to run Panix during initial development.
+
+## Kernel portability
+
+Design the kernel from the start so we can compile the same core for other CPU architectures. Our first target is x86_64. A future port could target 64-bit ARM (AArch64) on a Raspberry Pi.
+
+- Keep CPU-specific operations such as interrupt handling, page table setup, and context switching behind small interfaces that shared kernel code can call.
+- Keep platform details such as board initialization and device addresses separate from CPU-specific code. Pass boot information to the kernel in a common format so shared code stays independent of UEFI.
+- Let the build select the toolchain, source files, and linker script for the target architecture and platform. Keep x86_64 as the default.
+
+## Project layout
+
+- `./docs/` holds documentation.
+- `./plan/` holds project plans.
+- `./src/` holds source code and Makefiles.
+
+## Build and run
+
+The Makefile in `./src/` will initially provide two targets. Run these commands from that directory.
+
+| Command | Action |
+| --- | --- |
+| `make build` | Build the OS image. |
+| `make run` | Build the OS image and boot it in QEMU. |
