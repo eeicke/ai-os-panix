@@ -45,6 +45,42 @@ static void immediate(void *arg)
     ++finished;
 }
 
+static unsigned started, awake;
+static uint64_t start;
+
+static void sleeper(void *arg)
+{
+    unsigned id = (uintptr_t)arg;
+    KASSERT(started == id);
+    thread_sleep(0);
+    KASSERT(started == id);
+    ++started;
+
+    // Give the first two workers a common deadline and the third a later
+    // one. Mask IRQs between sampling the clock and committing the sleep.
+    uint64_t flags = irq_save();
+    if (!id)
+        start = timer_ticks();
+    uint64_t delay = id == 2 ? 10 : 5;
+    uint64_t elapsed = timer_ticks() - start;
+    KASSERT(elapsed < delay);
+    thread_sleep(delay - elapsed);
+    KASSERT(!interrupts_enabled());
+    irq_restore(flags);
+    KASSERT(started == 3 && timer_ticks() - start >= delay);
+    KASSERT(interrupts_enabled() && awake == id);
+    ++awake;
+    if (id == 2) {
+        KASSERT(process_thread_count(owner) == 2);
+        // Only the boot idle thread remains runnable during this sleep.
+        uint64_t before = timer_ticks();
+        thread_sleep(2);
+        KASSERT(timer_ticks() - before >= 2 && interrupts_enabled());
+        log_info("Scheduler tests passed");
+        __asm__ volatile ("outb %0, $0xf4" :: "a"((unsigned char)0x10));
+    }
+}
+
 void kernel_main(const struct boot_info *boot)
 {
     platform_init();
@@ -91,7 +127,7 @@ void kernel_main(const struct boot_info *boot)
         KASSERT(finished == count && process_thread_count(owner) == 1);
     }
     KASSERT(interrupts_enabled());
-    timer_wait_ticks(2);
-    log_info("Scheduler tests passed");
-    __asm__ volatile ("outb %0, $0xf4" :: "a"((unsigned char)0x10));
+    for (uintptr_t i = 0; i < 3; ++i)
+        KASSERT(thread_create(owner, sleeper, (void *)i));
+    scheduler_run();
 }

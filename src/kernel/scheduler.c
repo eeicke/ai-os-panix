@@ -4,12 +4,13 @@
 #include "panic.h"
 #include "pmm.h"
 #include "vmm.h"
-
+#include "timer.h"
 
 struct thread {
     struct process *owner;
     struct thread *next;
-    enum { FREE, READY, RUNNING, DEAD } state;
+    enum { FREE, READY, RUNNING, SLEEPING, IDLE, DEAD } state;
+    uint64_t remaining;
     void *context;
     thread_entry entry;
     void *arg;
@@ -24,6 +25,10 @@ struct process {
 static struct process kernel;
 static struct thread *current, *head, *tail, *retired;
 
+static struct thread *idle;
+
+static void wake_sleepers(void);
+
 void scheduler_init(void)
 {
     KASSERT(!current);
@@ -31,6 +36,7 @@ void scheduler_init(void)
     current->owner = &kernel;
     current->state = RUNNING;
     kernel.count = 1;
+    timer_set_tick_handler(wake_sleepers);
 }
 
 struct process *process_current(void)
@@ -70,6 +76,17 @@ static void enqueue(struct thread *t)
     else
         head = t;
     tail = t;
+}
+
+// A bounded scan of 15 worker slots keeps IRQ work predictable. Relative
+// countdowns also work across timer_ticks() wraparound.
+static void wake_sleepers(void)
+{
+    for (unsigned i = 1; i < PROCESS_THREAD_LIMIT; ++i) {
+        struct thread *t = &kernel.threads[i];
+        if (t->state == SLEEPING && --t->remaining == 0)
+            enqueue(t);
+    }
 }
 
 // Both switch return paths run this on the incoming stack with IRQs masked.
@@ -133,15 +150,45 @@ bool thread_create(struct process *owner, thread_entry entry, void *arg)
 static void dispatch(void)
 {
     struct thread *old = current;
-    KASSERT(head && head->state == READY);
-    current = head;
-    head = head->next;
-    if (!head)
-        tail = 0;
-    current->next = 0;
+    if (head) {
+        KASSERT(head->state == READY);
+        current = head;
+        head = head->next;
+        if (!head)
+            tail = 0;
+        current->next = 0;
+    } else {
+        KASSERT(idle && idle->state == IDLE);
+        current = idle;
+    }
     current->state = RUNNING;
     context_switch(&old->context, current->context);
     reap();
+}
+
+_Noreturn void scheduler_run(void)
+{
+    KASSERT(current == &kernel.threads[0] && !irq_in_handler());
+    irq_save();
+    idle = current;
+    for (;;) {
+        while (!head)
+            irq_wait();
+        idle->state = IDLE;
+        dispatch();
+    }
+}
+
+void thread_sleep(uint64_t ticks)
+{
+    KASSERT(current && current != &kernel.threads[0] && !irq_in_handler());
+    if (!ticks)
+        return;
+    uint64_t flags = irq_save();
+    current->remaining = ticks;
+    current->state = SLEEPING;
+    dispatch();
+    irq_restore(flags);
 }
 
 void thread_yield(void)

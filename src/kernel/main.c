@@ -7,6 +7,9 @@
 #include "pmm.h"
 #include "vmm.h"
 #include "timer.h"
+#include "scheduler.h"
+
+static void console_thread(void *arg);
 
 void kernel_main(const struct boot_info *boot)
 {
@@ -22,11 +25,20 @@ void kernel_main(const struct boot_info *boot)
         panic("Virtual memory initialization failed");
     log_debug("Virtual memory initialized");
     log_info("Hello World from Panix");
+    scheduler_init();
     timer_init();
     timer_wait_ticks(2);
     log_info("Timer running");
     if (!keyboard_init())
         log_warn("PS/2 keyboard unavailable, using serial input");
+    if (!thread_create(process_current(), console_thread, 0))
+        panic("Cannot start console thread");
+    scheduler_run();
+}
+
+static void console_thread(void *arg)
+{
+    (void)arg;
     log_info("Console ready");
     unsigned column = 0;
     for (;;) {
@@ -34,7 +46,7 @@ void kernel_main(const struct boot_info *boot)
         if (!ch)
             ch = serial_read();
         if (!ch) {
-            timer_wait_ticks(1);
+            thread_sleep(1);
         } else if (ch == '\r' || ch == '\n') {
             console_write("\r\n");
             column = 0;

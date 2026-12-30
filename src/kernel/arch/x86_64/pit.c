@@ -8,11 +8,19 @@
 #define PIT_HZ 1193182u
 
 static volatile uint64_t pit_ticks;
+static void (*tick_handler)(void);
+
+void timer_set_tick_handler(void (*handler)(void))
+{
+    tick_handler = handler;
+}
 
 static void tick(unsigned line)
 {
     (void)line;
     ++pit_ticks;
+    if (tick_handler)
+        tick_handler();
 }
 
 void timer_init(void)

@@ -39,7 +39,7 @@ Run these commands from `src/`.
 | `make build` | Build the OS image. |
 | `make run` | Boot in QEMU with a serial terminal. |
 | `make run-gui` | Open the QEMU display and mirror console output to the terminal. |
-| `make -s test-scheduler` | Verify cooperative kernel threads, register preservation and stack cleanup in QEMU. |
+| `make -s test-scheduler` | Verify context switches, stack cleanup, timed sleep and idle wakeups in QEMU. |
 | `make -s test-timer` | Verify repeated PIT interrupts in QEMU and exit automatically. |
 | `make -s test-irq` | Test PIC routing, masking and IRQ handlers with the PIT and RTC in QEMU. |
 | `make -s test-keyboard` | Verify PS/2 and serial input with the normal kernel image. |
@@ -53,3 +53,15 @@ With `make run-gui`, type in the QEMU window or the serial terminal. The
 framebuffer console displays printable ASCII, wraps and scrolls automatically,
 and shows an underline cursor. It uses the firmware's current RGBX or BGRX
 mode. If neither is available, the serial console still works.
+
+## Cooperative scheduling
+
+The kernel process owns the boot thread and up to 15 workers. After startup,
+the boot thread becomes idle and halts the CPU whenever the ready queue is
+empty. The console runs as a worker and sleeps for one tick when neither input
+source has data.
+
+The 100 Hz timer makes sleeping workers ready. A running worker keeps the CPU
+until it yields, sleeps or exits. Workers doing long computations should call
+`thread_yield()` periodically. Use `thread_sleep(ticks)` to wait for timer ticks
+while allowing other workers to run. A zero-length sleep returns immediately.

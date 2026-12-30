@@ -22,6 +22,12 @@ void irq_enable(void)
     __asm__ volatile ("sti" ::: "memory");
 }
 
+void irq_wait(void)
+{
+    // STI delays delivery through HLT so a wakeup cannot be lost.
+    __asm__ volatile ("sti; hlt; cli" ::: "memory");
+}
+
 static unsigned depth;
 
 bool irq_in_handler(void)
