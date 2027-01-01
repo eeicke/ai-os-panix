@@ -14,9 +14,9 @@ run_qemu = qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(OVM
 run: build
 	$(call run_qemu,$(IMAGE)) -nographic
 
-build/main.o: bootloader/main.c include/bootinfo.h Makefile
+build/main.o: bootloader/main.c include/bootinfo.h kernel/arch/x86_64/direct.h Makefile
 	mkdir -p build
-	gcc -Iinclude -I/usr/include/efi -I/usr/include/efi/x86_64 -DGNU_EFI_USE_MS_ABI \
+	gcc -Ikernel/arch/x86_64 -Iinclude -I/usr/include/efi -I/usr/include/efi/x86_64 -DGNU_EFI_USE_MS_ABI \
 	    -ffreestanding -fpic -fshort-wchar -mno-red-zone -fno-stack-protector \
 	    -Wall -Wextra -c $< -o $@
 
@@ -35,7 +35,7 @@ $(IMAGE): build/BOOTX64.EFI build/kernel.elf
 	mcopy -i $@ build/kernel.elf ::/kernel.elf
 
 ARCH_DIR := kernel/arch/x86_64
-KERNEL_FLAGS := -Iinclude -Ikernel -ffreestanding -fno-pie -mno-red-zone -mgeneral-regs-only \
+KERNEL_FLAGS := -mcmodel=kernel -I$(ARCH_DIR) -Iinclude -Ikernel -ffreestanding -fno-pie -mno-red-zone -mgeneral-regs-only \
                 -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra
 
 build/kernel.elf: kernel/main.c
@@ -57,7 +57,7 @@ build/kernel.elf build/test-vmm.elf build/test-timer.elf build/test-irq.elf buil
                   kernel/panic.c kernel/panic.h \
                   kernel/vmm.h $(ARCH_DIR)/vmm.c \
                   $(ARCH_DIR)/tables.c $(ARCH_DIR)/exceptions.c $(ARCH_DIR)/interrupts.S \
-                  kernel/platform.h include/bootinfo.h $(ARCH_DIR)/linker.ld Makefile
+                  kernel/platform.h $(ARCH_DIR)/direct.h include/bootinfo.h $(ARCH_DIR)/linker.ld Makefile
 	mkdir -p build
 	gcc $(KERNEL_FLAGS) -nostdlib -no-pie -Wl,--build-id=none \
 	    -T $(ARCH_DIR)/linker.ld $(filter %.c %.S,$^) -o $@
@@ -65,11 +65,11 @@ build/kernel.elf build/test-vmm.elf build/test-timer.elf build/test-irq.elf buil
 .PHONY: test
 test:
 	mkdir -p build
-	gcc -Iinclude -Ikernel -Wall -Wextra tests/pmm.c kernel/pmm.c -o build/test-pmm
+	gcc -Itests/host -Iinclude -Ikernel -Wall -Wextra tests/pmm.c kernel/pmm.c -o build/test-pmm
 	./build/test-pmm
-	gcc -Iinclude -Ikernel -Wall -Wextra tests/log.c kernel/log.c kernel/console.c -o build/test-log
+	gcc -Itests/host -Iinclude -Ikernel -Wall -Wextra tests/log.c kernel/log.c kernel/console.c -o build/test-log
 	./build/test-log
-	gcc -Iinclude -Ikernel -Wall -Wextra tests/console.c kernel/console.c -o build/test-console
+	gcc -Itests/host -Iinclude -Ikernel -Wall -Wextra tests/console.c kernel/console.c -o build/test-console
 	./build/test-console
 
 # Keep terminal input and Ctrl+C with the test runner.

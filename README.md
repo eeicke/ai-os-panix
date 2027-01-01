@@ -75,11 +75,16 @@ a guard. For data shared with IRQ handlers, use `irq_save()` and
 
 ## Process address spaces
 
-After PMM initialization, Panix replaces the firmware page tables with its
-own four-level tables. The kernel still runs at 32 MiB. Code is read-only
+The UEFI loader places the kernel at physical 32 MiB and maps it at
+`0xffffffff80000000` before entering it. The bootstrap root borrows the
+firmware's four-level identity mappings for the transition and mirrors
+the first 64 TiB of address space at `0xffff800000000000`. NX is required.
+
+After PMM initialization, Panix installs fresh four-level tables with
+an empty lower half. The direct map now covers only managed RAM, boot
+information, the memory map and the framebuffer. Code is read-only
 and executable, constants are read-only, and writable data and stacks are
-non-executable. The boot stack has a guard page. The kernel identity maps
-managed RAM, the boot information, the memory map and the framebuffer.
+non-executable. The 16 KiB boot stack has an unmapped guard page.
 
 `process_spawn(entry, arg)` creates a privileged process and returns its PID,
 or zero on failure. Use shared memory for arguments. Threads created with
@@ -90,5 +95,5 @@ Each child has a 2 MiB private window starting at `PRIVATE_BASE`.
 `vmm_private_alloc(va)` maps one zeroed, writable, non-executable 4 KiB page
 at an aligned address in that window. The last thread's exit releases the
 private pages and page tables. Kernel mappings remain shared, including
-identity aliases of physical RAM. All threads still run at ring 0, so only
+direct mappings of physical RAM. All threads still run at ring 0, so only
 trusted kernel code should run in these processes.

@@ -1,5 +1,7 @@
 #include <efi.h>
 #include <elf.h>
+#include <cpuid.h>
+#include "direct.h"
 #include "bootinfo.h"
 
 static struct boot_info boot;
@@ -38,6 +40,42 @@ static EFI_STATUS read_at(EFI_FILE_HANDLE file, UINT64 offset, void *dest, UINTN
     return count == size ? EFI_SUCCESS : EFI_LOAD_ERROR;
 }
 
+#define TABLE_ADDRESS UINT64_C(0x000ffffffffff000)
+#define NX (UINT64_C(1) << 63)
+
+static UINT64 *bootstrap;
+
+static UINT64 *new_table(EFI_BOOT_SERVICES *bs)
+{
+    EFI_PHYSICAL_ADDRESS pa;
+    if (EFI_ERROR(bs->AllocatePages(AllocateAnyPages, EfiLoaderData, 1, &pa)))
+        return NULL;
+    bs->SetMem((void *)pa, EFI_PAGE_SIZE, 0);
+    return (void *)pa;
+}
+
+static EFI_STATUS map_segment(EFI_BOOT_SERVICES *bs, const Elf64_Phdr *p)
+{
+    UINT64 flags = 1 | ((p->p_flags & PF_W) ? 2 : 0) |
+                   ((p->p_flags & PF_X) ? 0 : NX);
+    for (UINT64 off = 0; off < p->p_memsz; off += EFI_PAGE_SIZE) {
+        UINT64 va = p->p_vaddr + off;
+        UINT64 *table = bootstrap;
+        for (int shift = 39; shift > 12; shift -= 9) {
+            UINT64 *link = &table[(va >> shift) & 511];
+            if (!*link) {
+                UINT64 *child = new_table(bs);
+                if (!child)
+                    return EFI_OUT_OF_RESOURCES;
+                *link = (UINT64)child | 3;
+            }
+            table = (void *)(*link & TABLE_ADDRESS);
+        }
+        table[(va >> 12) & 511] = (p->p_paddr + off) | flags;
+    }
+    return EFI_SUCCESS;
+}
+
 typedef void (*kernel_entry)(const struct boot_info *);
 
 static EFI_STATUS load_kernel(EFI_FILE_HANDLE file, EFI_BOOT_SERVICES *bs,
@@ -67,8 +105,18 @@ static EFI_STATUS load_kernel(EFI_FILE_HANDLE file, EFI_BOOT_SERVICES *bs,
     if (header.e_phoff > file_size || table_size > file_size - header.e_phoff)
         return EFI_LOAD_ERROR;
 
-    // Panix uses page-aligned, identity-mapped segments in address order.
-    UINT64 next = EFI_PAGE_SIZE;
+    unsigned a, b, c, d;
+    UINT64 cr4;
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    if ((cr4 & (1u << 12)) || !__get_cpuid(0x80000001, &a, &b, &c, &d) ||
+        !(d & (1u << 20)))
+        return EFI_UNSUPPORTED;
+    bootstrap = new_table(bs);
+    if (!bootstrap)
+        return EFI_OUT_OF_RESOURCES;
+
+    // A fixed displacement preserves ordering and alignment in both ranges.
+    UINT64 next = IMAGE_PA;
     for (UINTN i = 0; i < header.e_phnum; ++i) {
         Elf64_Phdr p;
         status = read_at(file, header.e_phoff + i * sizeof(p), &p, sizeof(p));
@@ -76,7 +124,10 @@ static EFI_STATUS load_kernel(EFI_FILE_HANDLE file, EFI_BOOT_SERVICES *bs,
             return status;
         if (p.p_type != PT_LOAD)
             continue;
-        if (p.p_paddr != p.p_vaddr || p.p_paddr < next ||
+        if (p.p_paddr < next || p.p_vaddr < IMAGE_VA ||
+            p.p_vaddr - IMAGE_VA != p.p_paddr - IMAGE_PA ||
+            p.p_memsz > UINT64_MAX - p.p_vaddr ||
+            (p.p_flags & PF_W && p.p_flags & PF_X) ||
             p.p_paddr % EFI_PAGE_SIZE || p.p_filesz > p.p_memsz ||
             p.p_memsz > UINT64_MAX - p.p_paddr ||
             p.p_offset > file_size || p.p_filesz > file_size - p.p_offset)
@@ -96,8 +147,11 @@ static EFI_STATUS load_kernel(EFI_FILE_HANDLE file, EFI_BOOT_SERVICES *bs,
                 return status;
         }
         bs->SetMem((void *)(address + p.p_filesz), p.p_memsz - p.p_filesz, 0);
-        if ((p.p_flags & PF_X) && header.e_entry >= address &&
-            header.e_entry < address + p.p_filesz)
+        status = map_segment(bs, &p);
+        if (EFI_ERROR(status))
+            return status;
+        if ((p.p_flags & PF_X) && header.e_entry >= p.p_vaddr &&
+            header.e_entry < p.p_vaddr + p.p_filesz)
             *entry = (kernel_entry)header.e_entry;
     }
     return *entry ? EFI_SUCCESS : EFI_LOAD_ERROR;
@@ -156,12 +210,18 @@ static EFI_STATUS start_kernel(EFI_HANDLE image, EFI_BOOT_SERVICES *bs,
     status = bs->AllocatePool(EfiLoaderData, capacity, (void **)&map);
     if (EFI_ERROR(status))
         return status;
+    if ((UINT64)&boot > DIRECT_SIZE - sizeof(boot) ||
+        capacity > DIRECT_SIZE || (UINT64)map > DIRECT_SIZE - capacity)
+        return EFI_UNSUPPORTED;
+    struct framebuffer *fb = &boot.framebuffer;
+    if (fb->base_address >= DIRECT_SIZE || fb->size > DIRECT_SIZE - fb->base_address)
+        fb->pixel_format = PIXEL_NONE;
     for (;;) {
         size = capacity;
         status = bs->GetMemoryMap(&size, map, &key, &stride, &version);
         if (EFI_ERROR(status))
             return status;
-        boot.memory_map = map;
+        boot.memory_map = phys_to_virt((UINT64)map);
         boot.map_size = size;
         boot.descriptor_size = stride;
         boot.descriptor_version = version;
@@ -172,7 +232,23 @@ static EFI_STATUS start_kernel(EFI_HANDLE image, EFI_BOOT_SERVICES *bs,
     }
     if (EFI_ERROR(status))
         return status;
-    entry(&boot);
+    // Borrow the final firmware identity subtrees for the loader and stack.
+    // Mirror the first 64 TiB for direct access until vmm_init replaces CR3.
+    UINT64 cr3, cr4;
+    __asm__ volatile ("cli; mov %%cr3, %0; mov %%cr4, %1"
+                      : "=r"(cr3), "=r"(cr4) :: "memory");
+    UINT64 *firmware = (void *)(cr3 & TABLE_ADDRESS);
+    for (unsigned i = 0; i < 256; ++i)
+        bootstrap[i] = firmware[i];
+    for (unsigned i = 0; i < DIRECT_SIZE >> 39; ++i)
+        bootstrap[256 + i] = firmware[i];
+
+    unsigned lo, hi;
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xc0000080u));
+    __asm__ volatile ("wrmsr" :: "c"(0xc0000080u), "a"(lo | (1u << 11)), "d"(hi));
+    __asm__ volatile ("mov %0, %%cr4; mov %1, %%cr3"
+                      :: "r"(cr4 & ~(1ull << 7)), "r"(bootstrap) : "memory");
+    entry(phys_to_virt((UINT64)&boot));
     __builtin_unreachable();
 }
 

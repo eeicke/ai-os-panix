@@ -1,5 +1,11 @@
 # Panix Higher-Half Kernel Migration Plan
 
+Implemented for x86_64. The original proposal follows. See the README for
+the current layout. The loader maps ELF segments and borrows firmware
+subtrees until the existing VMM installs its own root. The linker leaves
+the guard outside all loadable segments. The existing RIP-relative entry
+switches to the high stack without a separate trampoline.
+
 ## 1. Objective
 
 Move Panix to a higher-half kernel architecture while preserving the existing UEFI bootloader, dedicated kernel stack, serial output and architecture portability goals.

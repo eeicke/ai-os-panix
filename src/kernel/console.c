@@ -1,3 +1,4 @@
+#include "direct.h"
 #include "preempt.h"
 #include "console.h"
 #include "font.h"
@@ -25,7 +26,7 @@ void console_init(const struct framebuffer *fb)
         (uint64_t)fb->pixels_per_scanline * fb->height > fb->size / 4)
         return;
 
-    pixels = (volatile uint32_t *)fb->base_address;
+    pixels = phys_to_virt(fb->base_address);
     stride = fb->pixels_per_scanline;
     columns = fb->width / WIDTH;
     rows = fb->height / HEIGHT;

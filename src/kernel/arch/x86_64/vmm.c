@@ -1,3 +1,4 @@
+#include "direct.h"
 #include "bootinfo.h"
 #include "panic.h"
 #include "preempt.h"
@@ -25,17 +26,18 @@ static void share_entry(uint64_t va)
         s->table[index] = root[index];
 }
 
-// Both boot and permanent mappings provide identity access to PMM frames.
+// Both boot and permanent mappings provide direct access to PMM frames.
 static uint64_t *zeroed_page(void)
 {
-    uint64_t *table = (void *)page_alloc();
+    uint64_t pa = page_alloc();
+    uint64_t *table = pa ? phys_to_virt(pa) : 0;
     if (table)
         for (unsigned i = 0; i < ENTRIES; ++i)
             table[i] = 0;
     return table;
 }
 
-static bool identity(uint64_t base, uint64_t bytes);
+static bool map_direct(uint64_t base, uint64_t bytes);
 static bool map_image(void);
 
 bool vmm_init(const struct boot_info *boot)
@@ -54,12 +56,12 @@ bool vmm_init(const struct boot_info *boot)
     physical_limit = 1ull << (a & 0xff);
 
     root = zeroed_page();
-    if (!root || !map_image() || !pmm_visit_regions(identity) ||
-        !identity((uintptr_t)boot, sizeof(*boot)) ||
-        !identity((uintptr_t)boot->memory_map, boot->map_size))
+    if (!root || !map_image() || !pmm_visit_regions(map_direct) ||
+        !map_direct(direct_phys(boot), sizeof(*boot)) ||
+        !map_direct(direct_phys(boot->memory_map), boot->map_size))
         return false;
     const struct framebuffer *fb = &boot->framebuffer;
-    if (fb->pixel_format != PIXEL_NONE && !identity(fb->base_address, fb->size))
+    if (fb->pixel_format != PIXEL_NONE && !map_direct(fb->base_address, fb->size))
         return false;
 
     // Drop any global translations left by firmware.
@@ -69,7 +71,7 @@ bool vmm_init(const struct boot_info *boot)
     __asm__ volatile ("rdmsr" : "=a"(a), "=d"(d) : "c"(0xc0000080u));
     __asm__ volatile ("wrmsr" :: "c"(0xc0000080u), "a"(a | (1u << 11)), "d"(d) : "memory");
     __asm__ volatile ("mov %0, %%cr0" :: "r"(cr0 | (1ull << 16)) : "memory");
-    __asm__ volatile ("mov %0, %%cr3" :: "r"(root) : "memory");
+    __asm__ volatile ("mov %0, %%cr3" :: "r"(direct_phys(root)) : "memory");
     return true;
 }
 
@@ -89,7 +91,7 @@ static bool walk(uint64_t *table, uint64_t va, bool create, struct path *path)
         path->entry[level] = entry;
         if (level == 3) {
             if (first_new != 4)
-                *path->entry[first_new] = (uint64_t)path->table[first_new + 1] |
+                *path->entry[first_new] = direct_phys(path->table[first_new + 1]) |
                                           PRESENT | WRITABLE;
             return true;
         }
@@ -99,18 +101,18 @@ static bool walk(uint64_t *table, uint64_t va, bool create, struct path *path)
             uint64_t *child = zeroed_page();
             if (!child) {
                 while (level > first_new)
-                    page_free((uint64_t)path->table[level--]);
+                    page_free(direct_phys(path->table[level--]));
                 return false;
             }
             // Publish the first new link only once all allocations succeed.
             if (first_new == 4)
                 first_new = level;
             else
-                *entry = (uint64_t)child | PRESENT | WRITABLE;
+                *entry = direct_phys(child) | PRESENT | WRITABLE;
             path->table[level + 1] = child;
             continue;
         }
-        path->table[level + 1] = (void *)(*entry & ADDRESS);
+        path->table[level + 1] = phys_to_virt(*entry & ADDRESS);
     }
     return false;
 }
@@ -121,7 +123,8 @@ static bool map_range(uint64_t start, uint64_t end, uint64_t flags)
         struct path path;
         if (!walk(root, va, true, &path))
             return false;
-        uint64_t value = va | PRESENT | flags;
+        uint64_t pa = va >= IMAGE_VA ? va - IMAGE_VA + IMAGE_PA : va - DIRECT_BASE;
+        uint64_t value = pa | PRESENT | flags;
         if (*path.entry[3] && *path.entry[3] != value)
             return false;
         *path.entry[3] = value;
@@ -129,11 +132,11 @@ static bool map_range(uint64_t start, uint64_t end, uint64_t flags)
     return true;
 }
 
-static bool identity(uint64_t base, uint64_t bytes)
+static bool map_direct(uint64_t base, uint64_t bytes)
 {
-    if (base < PAGE_SIZE || base >= PRIVATE_BASE || bytes > PRIVATE_BASE - base)
+    if (base < PAGE_SIZE || base >= DIRECT_SIZE || bytes > DIRECT_SIZE - base)
         return false;
-    return map_range(base & ADDRESS, base + bytes, WRITABLE | NX);
+    return map_range(DIRECT_BASE + (base & ADDRESS), DIRECT_BASE + base + bytes, WRITABLE | NX);
 }
 
 static bool map_image(void)
@@ -229,7 +232,7 @@ bool vmm_unmap(uint64_t va)
         share_entry(va);
     invalidate(va);
     for (unsigned i = 3; i > level; --i)
-        page_free((uint64_t)path.table[i]);
+        page_free(direct_phys(path.table[i]));
     return true;
 }
 
@@ -252,7 +255,7 @@ void vmm_space_activate(struct address_space *space)
         return;
     active = space;
     uint64_t *table = space ? space->table : root;
-    __asm__ volatile ("mov %0, %%cr3" :: "r"(table) : "memory");
+    __asm__ volatile ("mov %0, %%cr3" :: "r"(direct_phys(table)) : "memory");
 }
 
 bool vmm_private_alloc(uint64_t va)
@@ -265,10 +268,10 @@ bool vmm_private_alloc(uint64_t va)
         return false;
     struct path path;
     if (!walk(active->table, va, true, &path) || (*path.entry[3] & PRESENT)) {
-        KASSERT(page_free((uintptr_t)page));
+        KASSERT(page_free(direct_phys(page)));
         return false;
     }
-    *path.entry[3] = (uintptr_t)page | PRESENT | WRITABLE | NX;
+    *path.entry[3] = direct_phys(page) | PRESENT | WRITABLE | NX;
     invalidate(va);
     return true;
 }
@@ -296,8 +299,8 @@ void vmm_space_destroy(struct address_space *space)
                 KASSERT(page_free(entry & ADDRESS));
         }
         for (unsigned level = 3; level; --level)
-            KASSERT(page_free((uintptr_t)path.table[level]));
+            KASSERT(page_free(direct_phys(path.table[level])));
     }
-    KASSERT(page_free((uintptr_t)space->table));
+    KASSERT(page_free(direct_phys(space->table)));
     *space = (struct address_space){0};
 }

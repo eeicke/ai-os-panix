@@ -1,3 +1,4 @@
+#include "direct.h"
 #include "preempt.h"
 #include "bootinfo.h"
 #include "pmm.h"
@@ -22,7 +23,7 @@ static struct region *regions;
 
 static void add_region(uint64_t base, uint64_t pages)
 {
-    if (!pages || base % PAGE_SIZE || pages > (UINT64_MAX - base) / PAGE_SIZE)
+    if (!pages || base % PAGE_SIZE || base >= DIRECT_SIZE || pages > (DIRECT_SIZE - base) / PAGE_SIZE)
         return;
     if (!base) {
         base += PAGE_SIZE;
@@ -34,7 +35,7 @@ static void add_region(uint64_t base, uint64_t pages)
     if (reserved >= pages)
         return;
 
-    struct region *r = (void *)(uintptr_t)base;
+    struct region *r = phys_to_virt(base);
     r->base = base + reserved * PAGE_SIZE;
     r->count = pages - reserved;
     r->hint = 0;
@@ -102,7 +103,7 @@ bool page_free(uint64_t address)
 bool pmm_visit_regions(bool (*visit)(uint64_t base, uint64_t bytes))
 {
     for (struct region *r = regions; r; r = r->next)
-        if (!visit((uintptr_t)r, r->base - (uintptr_t)r + r->count * PAGE_SIZE))
+        if (!visit(direct_phys(r), r->base - direct_phys(r) + r->count * PAGE_SIZE))
             return false;
     return regions != 0;
 }

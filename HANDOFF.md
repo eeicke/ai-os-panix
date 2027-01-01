@@ -1,7 +1,7 @@
 # Panix session handoff
 
 Read README.md for project goals, portability conventions and build instructions.
-Read plan/scheduler.md for the roadmap. Milestones 1 (20d6b5f) and 2 (3f81b75) are complete and committed. Milestone 3 is committed (5252e5e). Milestone 4 process address spaces are implemented in the working tree.
+Read plan/scheduler.md for the roadmap. Milestones 1 (20d6b5f) and 2 (3f81b75) are complete and committed. Milestone 3 is committed (5252e5e). Milestone 4 process address spaces are committed (533629c). The working tree was clean on main before this handoff update.
 
 ## Resume and verify
 
@@ -39,6 +39,13 @@ The build and full suite above passed after milestone 4. Test targets exit autom
 - process_spawn() allocates a PID, root and initial thread. Kernel PML4 links are mirrored across all roots. vmm_space_activate() changes CR3 only across owners. Each child owns a 2 MiB private window at PRIVATE_BASE. On last-thread exit, reap() frees its pages and tables after switching stacks and roots.
 - test-scheduler exercises two preempted processes using the same VA, sibling sharing, late kernel mappings, PID and slot reuse, and frame reclamation.
 
-## Next session
+## Next session — higher-half kernel migration
 
-Plan the transition to user mode with plan/scheduler.md and plan/higher-half-kernel-migration.md. The kernel still executes at 32 MiB. Its identity mappings are supervisor-only, and all threads are privileged. Keep physical access for PMM metadata, page tables and framebuffer in mind when moving the kernel. User permissions, ring transitions, per-thread kernel stack selection and syscalls remain future work.
+Read plan/higher-half-kernel-migration.md alongside the current code. The plan predates the PMM, VMM and process work. Panix already builds its own page tables in vmm_init(boot) after entering the low kernel. The linker already separates permissions and reserves a boot stack guard. No higher-half transition has been implemented.
+
+1. Start in src/bootloader/main.c. load_kernel currently requires p_paddr == p_vaddr and checks e_entry against physical addresses. Separate physical loading from virtual mapping, validate both ranges and check the entry against executable virtual bytes. Keep the existing low ELF bootable while testing. Only enter a high ELF once its virtual mappings are active.
+2. Coordinate src/kernel/arch/x86_64/linker.ld, entry.S, src/Makefile and the loader handoff. Target physical 0x02000000 and virtual 0xffffffff80000000 with -mcmodel=kernel. Allocate bootstrap tables before the final UEFI memory map. Preserve transition code, stack, boot_info and its memory map across CR3 replacement. boot_info currently lives on the loader stack.
+3. Update arch/x86_64/vmm.c map_image() to translate image VAs to physical frames. Preserve permissions and the 16 KiB guarded boot stack. Audit pmm.c region pointers, page-table walks, console framebuffer access and tests/vmm.c physical aliases before removing low mappings. Keep shared kernel mappings in every child root and preserve PRIVATE_BASE.
+4. From src/ inspect readelf -lW build/kernel.elf, verify high RIP and RSP in QEMU, and run the full suite above. Check serial and framebuffer output, stack guard and unmapped page zero.
+
+User mode, per-thread privilege transition stacks and syscalls follow the migration. All current processes execute at ring 0.

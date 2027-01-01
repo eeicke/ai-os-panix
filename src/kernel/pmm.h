@@ -6,7 +6,7 @@ struct boot_info;
 
 #define PAGE_SIZE 4096u
 
-// Initialize once during single-core boot, while RAM is identity mapped.
+// Initialize once during single-core boot, with direct access to RAM.
 bool pmm_init(const struct boot_info *boot);
 
 // Returns an uncleared physical page address, or zero on exhaustion.
