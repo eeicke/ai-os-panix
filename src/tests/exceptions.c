@@ -8,7 +8,7 @@ void kernel_main(const struct boot_info *boot)
 {
     platform_init();
     KASSERT(pmm_init(boot));
-    KASSERT(vmm_init());
+    KASSERT(vmm_init(boot));
 
     // Use actual faulting instructions so the CPU supplies the error code.
 #if defined(FAULT_de)

@@ -10,7 +10,7 @@ void kernel_main(const struct boot_info *boot)
 {
     platform_init();
     CHECK(pmm_init(boot));
-    CHECK(vmm_init());
+    CHECK(vmm_init(boot));
     uint64_t a = page_alloc(), b = page_alloc();
     CHECK(a && b && a != b);
     uint64_t va = VMM_BASE;

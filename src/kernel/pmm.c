@@ -98,3 +98,11 @@ bool page_free(uint64_t address)
     }
     return false;
 }
+
+bool pmm_visit_regions(bool (*visit)(uint64_t base, uint64_t bytes))
+{
+    for (struct region *r = regions; r; r = r->next)
+        if (!visit((uintptr_t)r, r->base - (uintptr_t)r + r->count * PAGE_SIZE))
+            return false;
+    return regions != 0;
+}

@@ -1,8 +1,3 @@
-.section .bss
-.balign 16
-.skip 16384
-stack_top:
-
 .section .text.entry,"ax"
 .global _start
 _start:

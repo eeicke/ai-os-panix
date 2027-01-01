@@ -17,13 +17,16 @@ struct thread {
     void *arg;
 };
 
-// The kernel process owns the active kernel address space and its thread slots.
+// Stack slots are global because all processes share kernel mappings.
 struct process {
-    struct thread threads[PROCESS_THREAD_LIMIT];
+    struct address_space space;
+    uint64_t id;
     unsigned count;
 };
 
-static struct process kernel;
+static struct process kernel, children[PROCESS_THREAD_LIMIT - 1];
+static struct thread threads[PROCESS_THREAD_LIMIT];
+static uint64_t next_id = 2;
 static struct thread *current, *head, *tail, *retired;
 
 static struct thread *idle;
@@ -37,9 +40,10 @@ static void scheduler_tick(void);
 void scheduler_init(void)
 {
     KASSERT(!current);
-    current = &kernel.threads[0];
+    current = &threads[0];
     current->owner = &kernel;
     current->state = RUNNING;
+    kernel.id = 1;
     kernel.count = 1;
     timer_set_tick_handler(scheduler_tick);
 }
@@ -47,6 +51,11 @@ void scheduler_init(void)
 struct process *process_current(void)
 {
     return current->owner;
+}
+
+uint64_t process_id(const struct process *process)
+{
+    return process->id;
 }
 
 unsigned process_thread_count(const struct process *process)
@@ -57,7 +66,7 @@ unsigned process_thread_count(const struct process *process)
 // Slot zero borrows the boot stack. Each other slot has a guard below it.
 static uint64_t stack_base(struct thread *t)
 {
-    unsigned slot = t - t->owner->threads;
+    unsigned slot = t - threads;
     return VMM_END - (slot * (THREAD_STACK_PAGES + 1) - 1) * PAGE_SIZE;
 }
 
@@ -88,7 +97,7 @@ static void enqueue(struct thread *t)
 static void scheduler_tick(void)
 {
     for (unsigned i = 1; i < PROCESS_THREAD_LIMIT; ++i) {
-        struct thread *t = &kernel.threads[i];
+        struct thread *t = &threads[i];
         if (t->state == SLEEPING && --t->remaining == 0)
             enqueue(t);
     }
@@ -104,7 +113,12 @@ static void reap(void)
     if (retired) {
         KASSERT(retired != current && retired->state == DEAD);
         release_pages(stack_base(retired), THREAD_STACK_PAGES);
-        --retired->owner->count;
+        struct process *owner = retired->owner;
+        if (--owner->count == 0) {
+            KASSERT(owner != &kernel);
+            vmm_space_destroy(&owner->space);
+            owner->id = 0;
+        }
         *retired = (struct thread){0};
         retired = 0;
     }
@@ -118,19 +132,15 @@ static _Noreturn void start_thread(void)
     thread_exit();
 }
 
-bool thread_create(struct process *owner, thread_entry entry, void *arg)
+static bool create_thread(struct process *owner, thread_entry entry, void *arg)
 {
-    PREEMPT_GUARD();
-    KASSERT(current && !irq_in_handler());
-    if (owner != &kernel || !entry)
-        return false;
     unsigned slot = 1;
-    while (slot < PROCESS_THREAD_LIMIT && owner->threads[slot].state != FREE)
+    while (slot < PROCESS_THREAD_LIMIT && threads[slot].state != FREE)
         ++slot;
     if (slot == PROCESS_THREAD_LIMIT)
         return false;
 
-    struct thread *t = &owner->threads[slot];
+    struct thread *t = &threads[slot];
     t->owner = owner;
     uint64_t base = stack_base(t);
     KASSERT(!vmm_lookup(base - PAGE_SIZE, 0, 0));
@@ -155,6 +165,35 @@ bool thread_create(struct process *owner, thread_entry entry, void *arg)
     return true;
 }
 
+bool thread_create(struct process *owner, thread_entry entry, void *arg)
+{
+    PREEMPT_GUARD();
+    KASSERT(current && !irq_in_handler());
+    return owner == current->owner && entry && create_thread(owner, entry, arg);
+}
+
+uint64_t process_spawn(thread_entry entry, void *arg)
+{
+    PREEMPT_GUARD();
+    KASSERT(current && !irq_in_handler());
+    if (!entry || !next_id)
+        return 0;
+    for (unsigned i = 0; i < PROCESS_THREAD_LIMIT - 1; ++i) {
+        struct process *child = &children[i];
+        if (child->id)
+            continue;
+        if (!vmm_space_create(&child->space))
+            return 0;
+        if (!create_thread(child, entry, arg)) {
+            vmm_space_destroy(&child->space);
+            return 0;
+        }
+        child->id = next_id++;
+        return child->id;
+    }
+    return 0;
+}
+
 static void dispatch(void)
 {
     struct thread *old = current;
@@ -172,6 +211,9 @@ static void dispatch(void)
     current->state = RUNNING;
     pending = false;
     ticks_left = QUANTUM;
+    // Both stacks remain mapped across the address-space switch.
+    if (old->owner != current->owner)
+        vmm_space_activate(current->owner == &kernel ? 0 : &current->owner->space);
     context_switch(&old->context, current->context);
     reap();
 }
@@ -207,7 +249,7 @@ void preempt_restore(bool *active)
 
 _Noreturn void scheduler_run(void)
 {
-    KASSERT(current == &kernel.threads[0] && !irq_in_handler() && !protected_depth);
+    KASSERT(current == &threads[0] && !irq_in_handler() && !protected_depth);
     irq_save();
     idle = current;
     for (;;) {
@@ -220,7 +262,7 @@ _Noreturn void scheduler_run(void)
 
 void thread_sleep(uint64_t ticks)
 {
-    KASSERT(current && current != &kernel.threads[0] && !irq_in_handler() && !protected_depth);
+    KASSERT(current && current != &threads[0] && !irq_in_handler() && !protected_depth);
     if (!ticks)
         return;
     uint64_t flags = irq_save();
@@ -243,7 +285,7 @@ void thread_yield(void)
 
 _Noreturn void thread_exit(void)
 {
-    KASSERT(current && current != &kernel.threads[0] && !irq_in_handler() && !protected_depth);
+    KASSERT(current && current != &threads[0] && !irq_in_handler() && !protected_depth);
     irq_save();
     current->state = DEAD;
     retired = current;

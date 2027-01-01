@@ -39,7 +39,7 @@ Run these commands from `src/`.
 | `make build` | Build the OS image. |
 | `make run` | Boot in QEMU with a serial terminal. |
 | `make run-gui` | Open the QEMU display and mirror console output to the terminal. |
-| `make -s test-scheduler` | Verify context switches, stack cleanup, timed sleep, idle wakeups and preemption in QEMU. |
+| `make -s test-scheduler` | Verify context switches, stack cleanup, timed sleep, idle wakeups and process switching under preemption in QEMU. |
 | `make -s test-timer` | Verify repeated PIT interrupts in QEMU and exit automatically. |
 | `make -s test-irq` | Test PIC routing, masking and IRQ handlers with the PIT and RTC in QEMU. |
 | `make -s test-keyboard` | Verify PS/2 and serial input with the normal kernel image. |
@@ -56,7 +56,7 @@ mode. If neither is available, the serial console still works.
 
 ## Preemptive scheduling
 
-The kernel process owns the boot thread and up to 15 workers. After startup,
+The kernel owns the boot thread. All processes share 15 worker slots. After startup,
 the boot thread becomes idle and halts the CPU whenever the ready queue is
 empty. The console runs as a worker and sleeps for one tick when neither input
 source has data.
@@ -72,3 +72,23 @@ between workers on the single CPU. Interrupts continue to run. A pending
 switch runs when the outermost guard ends. Never yield, sleep or exit inside
 a guard. For data shared with IRQ handlers, use `irq_save()` and
 `irq_restore()` around the smallest possible update.
+
+## Process address spaces
+
+After PMM initialization, Panix replaces the firmware page tables with its
+own four-level tables. The kernel still runs at 32 MiB. Code is read-only
+and executable, constants are read-only, and writable data and stacks are
+non-executable. The boot stack has a guard page. The kernel identity maps
+managed RAM, the boot information, the memory map and the framebuffer.
+
+`process_spawn(entry, arg)` creates a privileged process and returns its PID,
+or zero on failure. Use shared memory for arguments. Threads created with
+`thread_create(process_current(), entry, arg)` share their process's mappings.
+The scheduler changes CR3 only when switching between processes.
+
+Each child has a 2 MiB private window starting at `PRIVATE_BASE`.
+`vmm_private_alloc(va)` maps one zeroed, writable, non-executable 4 KiB page
+at an aligned address in that window. The last thread's exit releases the
+private pages and page tables. Kernel mappings remain shared, including
+identity aliases of physical RAM. All threads still run at ring 0, so only
+trusted kernel code should run in these processes.

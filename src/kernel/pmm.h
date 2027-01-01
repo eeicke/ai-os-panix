@@ -14,3 +14,6 @@ uint64_t page_alloc(void);
 
 // Rejects unaligned, unmanaged and already-free pages.
 bool page_free(uint64_t address);
+
+// Visit managed RAM including allocator metadata during early boot.
+bool pmm_visit_regions(bool (*visit)(uint64_t base, uint64_t bytes));

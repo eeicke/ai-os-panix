@@ -82,6 +82,91 @@ static void test_preemption(void)
         thread_yield();
 }
 
+static volatile uint64_t *const private_word = (void *)PRIVATE_BASE;
+static volatile uint64_t *const shared_word = (void *)VMM_BASE;
+static volatile unsigned done;
+static uint64_t pids[2];
+
+static void sibling(void *arg)
+{
+    uintptr_t id = (uintptr_t)arg;
+    KASSERT(process_id(process_current()) == pids[id]);
+    KASSERT(*private_word == pids[id]);
+    *private_word += 100;
+    while (process_thread_count(process_current()) > 1)
+        thread_yield();
+    thread_sleep(1);
+    KASSERT(*private_word == pids[id] + 100);
+    KASSERT(*shared_word == 42);
+    // Report completion and exit atomically so the observer sees reclaimed frames.
+    irq_save();
+    ++done;
+    thread_exit();
+}
+
+static void child(void *arg)
+{
+    uintptr_t id = (uintptr_t)arg;
+    struct process *self = process_current();
+    KASSERT(process_id(self) == pids[id] && process_thread_count(self) == 1);
+    KASSERT(!vmm_private_alloc(PRIVATE_END) && !vmm_private_alloc(PRIVATE_BASE + 1));
+    KASSERT(vmm_private_alloc(PRIVATE_BASE) && !*private_word);
+    KASSERT(!vmm_private_alloc(PRIVATE_BASE));
+    KASSERT(vmm_private_alloc(PRIVATE_END - PAGE_SIZE));
+    *private_word = pids[id];
+    KASSERT(*shared_word == 42);
+    // Force timer preemption between the two processes at the same VA.
+    KASSERT(spin_until_stopped(&progress[id], &stop));
+    KASSERT(*private_word == pids[id]);
+    {
+        PREEMPT_GUARD();
+        KASSERT(thread_create(self, sibling, arg));
+        KASSERT(process_thread_count(self) == 2);
+    }
+    while (*private_word == pids[id])
+        thread_yield();
+    KASSERT(*private_word == pids[id] + 100);
+}
+
+static void test_processes(void)
+{
+    // The PMM returns the first free frames in order. Sample more frames
+    // than the two processes, four stacks and shared mapping can consume.
+    uint64_t frames[40];
+    for (unsigned i = 0; i < 40; ++i)
+        KASSERT((frames[i] = page_alloc()));
+    for (unsigned i = 0; i < 40; ++i)
+        KASSERT(page_free(frames[i]));
+
+    KASSERT(!vmm_private_alloc(PRIVATE_BASE) && !process_spawn(0, 0));
+    done = 0;
+    stop = false;
+    progress[0] = progress[1] = 0;
+    {
+        PREEMPT_GUARD();
+        uint64_t previous = pids[1];
+        pids[0] = process_spawn(child, 0);
+        pids[1] = process_spawn(child, (void *)1);
+        KASSERT(pids[0] > previous && pids[1] > pids[0]);
+        KASSERT(pids[0] != process_id(owner));
+        // Create a new kernel subtree after both roots already exist.
+        uint64_t shared = page_alloc();
+        KASSERT(shared && vmm_map(VMM_BASE, shared, VMM_WRITE));
+        *shared_word = 42;
+    }
+    thread_sleep(3);
+    KASSERT(progress[0] && progress[1]);
+    stop = true;
+    while (done != 2)
+        thread_sleep(1);
+    uint64_t pa;
+    KASSERT(vmm_lookup(VMM_BASE, &pa, 0) && vmm_unmap(VMM_BASE) && page_free(pa));
+    for (unsigned i = 0; i < 40; ++i)
+        KASSERT(page_alloc() == frames[i]);
+    for (unsigned i = 0; i < 40; ++i)
+        KASSERT(page_free(frames[i]));
+}
+
 static unsigned started, awake;
 static uint64_t start;
 
@@ -114,6 +199,8 @@ static void sleeper(void *arg)
         thread_sleep(2);
         KASSERT(timer_ticks() - before >= 2 && interrupts_enabled());
         test_preemption();
+        test_processes();
+        test_processes();
         log_info("Scheduler tests passed");
         __asm__ volatile ("outb %0, $0xf4" :: "a"((unsigned char)0x10));
     }
@@ -122,7 +209,7 @@ static void sleeper(void *arg)
 void kernel_main(const struct boot_info *boot)
 {
     platform_init();
-    KASSERT(pmm_init(boot) && vmm_init());
+    KASSERT(pmm_init(boot) && vmm_init(boot));
     scheduler_init();
     owner = process_current();
     thread_yield();
@@ -160,6 +247,7 @@ void kernel_main(const struct boot_info *boot)
         while (thread_create(owner, immediate, 0))
             ++count;
         KASSERT(count == PROCESS_THREAD_LIMIT - 1);
+        KASSERT(!process_spawn(immediate, 0));
         finished = 0;
         thread_yield();
         KASSERT(finished == count && process_thread_count(owner) == 1);

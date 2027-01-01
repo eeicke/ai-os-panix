@@ -14,7 +14,8 @@ enum {
     VMM_EXEC = 2,
 };
 
-bool vmm_init(void);
+struct boot_info;
+bool vmm_init(const struct boot_info *boot);
 // Addresses must be page aligned. Map fails if already present. Data frames
 // remain caller-owned, including after unmap or replacement.
 bool vmm_map(uint64_t va, uint64_t pa, unsigned flags);
@@ -23,3 +24,19 @@ bool vmm_protect(uint64_t va, unsigned flags);
 bool vmm_unmap(uint64_t va);
 // Accepts byte addresses in the managed range. Both outputs are optional.
 bool vmm_lookup(uint64_t va, uint64_t *pa, unsigned *flags);
+
+// Scheduler-owned. NULL selects the permanent kernel address space.
+struct address_space {
+    uint64_t *table;
+    struct address_space *next;
+};
+
+bool vmm_space_create(struct address_space *space);
+void vmm_space_activate(struct address_space *space);
+void vmm_space_destroy(struct address_space *space);
+
+// One supervisor-only 2 MiB window per child process. Allocations are
+// zero-filled, writable and NX, and reclaimed on last-thread exit.
+#define PRIVATE_BASE UINT64_C(0x00007f8000000000)
+#define PRIVATE_END  (PRIVATE_BASE + 0x200000)
+bool vmm_private_alloc(uint64_t va);

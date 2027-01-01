@@ -1,3 +1,5 @@
+#include "bootinfo.h"
+#include "panic.h"
 #include "preempt.h"
 #include <cpuid.h>
 #include "pmm.h"
@@ -12,8 +14,19 @@
 static uint64_t *root;
 static uint64_t physical_limit;
 
-// Table frames are accessible through the inherited identity mapping.
-static uint64_t *new_table(void)
+// The root occupies a page. Track child roots separately so newly created
+// and pruned kernel PML4 entries can be mirrored into every address space.
+static struct address_space *spaces, *active;
+
+static void share_entry(uint64_t va)
+{
+    unsigned index = (va >> 39) & 511;
+    for (struct address_space *s = spaces; s; s = s->next)
+        s->table[index] = root[index];
+}
+
+// Both boot and permanent mappings provide identity access to PMM frames.
+static uint64_t *zeroed_page(void)
 {
     uint64_t *table = (void *)page_alloc();
     if (table)
@@ -22,11 +35,13 @@ static uint64_t *new_table(void)
     return table;
 }
 
-bool vmm_init(void)
+static bool identity(uint64_t base, uint64_t bytes);
+static bool map_image(void);
+
+bool vmm_init(const struct boot_info *boot)
 {
-    uint64_t cr0, cr3, cr4;
+    uint64_t cr0, cr4;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
     __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
     if (root || (cr4 & (1u << 12))) // Four levels only.
         return false;
@@ -38,17 +53,18 @@ bool vmm_init(void)
         return false;
     physical_limit = 1ull << (a & 0xff);
 
-    const uint64_t *boot = (void *)(cr3 & ADDRESS);
-    for (unsigned i = (VMM_BASE >> 39) & 511; i < ((VMM_END >> 39) & 511); ++i)
-        if (boot[i] & PRESENT)
-            return false;
-
-    root = new_table();
-    if (!root)
+    root = zeroed_page();
+    if (!root || !map_image() || !pmm_visit_regions(identity) ||
+        !identity((uintptr_t)boot, sizeof(*boot)) ||
+        !identity((uintptr_t)boot->memory_map, boot->map_size))
         return false;
-    for (unsigned i = 0; i < ENTRIES; ++i)
-        root[i] = boot[i];
+    const struct framebuffer *fb = &boot->framebuffer;
+    if (fb->pixel_format != PIXEL_NONE && !identity(fb->base_address, fb->size))
+        return false;
 
+    // Drop any global translations left by firmware.
+    if (cr4 & (1u << 7))
+        __asm__ volatile ("mov %0, %%cr4" :: "r"(cr4 & ~(1ull << 7)) : "memory");
     // Enable EFER.NXE and enforce read-only mappings in supervisor mode.
     __asm__ volatile ("rdmsr" : "=a"(a), "=d"(d) : "c"(0xc0000080u));
     __asm__ volatile ("wrmsr" :: "c"(0xc0000080u), "a"(a | (1u << 11)), "d"(d) : "memory");
@@ -62,12 +78,10 @@ struct path {
     uint64_t *entry[4];
 };
 
-// Only private, 4 KiB mappings are walked. Never edit firmware subtrees.
-static bool walk(uint64_t va, bool create, struct path *path)
+// Callers validate the range before walking a four-level, 4 KiB mapping.
+static bool walk(uint64_t *table, uint64_t va, bool create, struct path *path)
 {
-    if (!root || va < VMM_BASE || va >= VMM_END)
-        return false;
-    path->table[0] = root;
+    path->table[0] = table;
     unsigned first_new = 4;
     for (unsigned level = 0; level < 4; ++level) {
         unsigned index = (va >> (39 - 9 * level)) & 511;
@@ -82,7 +96,7 @@ static bool walk(uint64_t va, bool create, struct path *path)
         if (!(*entry & PRESENT)) {
             if (!create)
                 return false;
-            uint64_t *child = new_table();
+            uint64_t *child = zeroed_page();
             if (!child) {
                 while (level > first_new)
                     page_free((uint64_t)path->table[level--]);
@@ -101,6 +115,45 @@ static bool walk(uint64_t va, bool create, struct path *path)
     return false;
 }
 
+static bool map_range(uint64_t start, uint64_t end, uint64_t flags)
+{
+    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
+        struct path path;
+        if (!walk(root, va, true, &path))
+            return false;
+        uint64_t value = va | PRESENT | flags;
+        if (*path.entry[3] && *path.entry[3] != value)
+            return false;
+        *path.entry[3] = value;
+    }
+    return true;
+}
+
+static bool identity(uint64_t base, uint64_t bytes)
+{
+    if (base < PAGE_SIZE || base >= PRIVATE_BASE || bytes > PRIVATE_BASE - base)
+        return false;
+    return map_range(base & ADDRESS, base + bytes, WRITABLE | NX);
+}
+
+static bool map_image(void)
+{
+    extern char image_start[], ro_start[], rw_start[], stack_guard[], stack_top[];
+    return map_range((uintptr_t)image_start, (uintptr_t)ro_start, 0) &&
+           map_range((uintptr_t)ro_start, (uintptr_t)rw_start, NX) &&
+           map_range((uintptr_t)rw_start, (uintptr_t)stack_guard, NX | WRITABLE) &&
+           map_range((uintptr_t)stack_guard + PAGE_SIZE, (uintptr_t)stack_top, NX | WRITABLE);
+}
+
+static bool kernel_walk(uint64_t va, bool create, struct path *path)
+{
+    if (!root || va < VMM_BASE || va >= VMM_END || !walk(root, va, create, path))
+        return false;
+    if (create)
+        share_entry(va);
+    return true;
+}
+
 static void invalidate(uint64_t va)
 {
     __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
@@ -110,7 +163,7 @@ static bool install(uint64_t va, uint64_t pa, unsigned flags, bool create)
 {
     struct path path;
     if ((va | pa) % PAGE_SIZE || pa >= physical_limit ||
-        (flags & ~(VMM_WRITE | VMM_EXEC)) || !walk(va, create, &path))
+        (flags & ~(VMM_WRITE | VMM_EXEC)) || !kernel_walk(va, create, &path))
         return false;
     uint64_t *entry = path.entry[3];
     if (!!(*entry & PRESENT) == create)
@@ -137,7 +190,7 @@ bool vmm_lookup(uint64_t va, uint64_t *pa, unsigned *flags)
 {
     PREEMPT_GUARD();
     struct path path;
-    if (!walk(va, false, &path))
+    if (!kernel_walk(va, false, &path))
         return false;
     uint64_t entry = *path.entry[3];
     if (!(entry & PRESENT))
@@ -160,7 +213,7 @@ bool vmm_unmap(uint64_t va)
 {
     PREEMPT_GUARD();
     struct path path;
-    if (va % PAGE_SIZE || !walk(va, false, &path) || !(*path.entry[3] & PRESENT))
+    if (va % PAGE_SIZE || !kernel_walk(va, false, &path) || !(*path.entry[3] & PRESENT))
         return false;
     *path.entry[3] = 0;
     unsigned level = 3;
@@ -172,8 +225,79 @@ bool vmm_unmap(uint64_t va)
             break;
         *path.entry[--level] = 0;
     }
+    if (level == 0)
+        share_entry(va);
     invalidate(va);
     for (unsigned i = 3; i > level; --i)
         page_free((uint64_t)path.table[i]);
     return true;
+}
+
+bool vmm_space_create(struct address_space *space)
+{
+    PREEMPT_GUARD();
+    space->table = zeroed_page();
+    if (!space->table)
+        return false;
+    for (unsigned i = 0; i < ENTRIES; ++i)
+        space->table[i] = root[i];
+    space->next = spaces;
+    spaces = space;
+    return true;
+}
+
+void vmm_space_activate(struct address_space *space)
+{
+    if (space == active)
+        return;
+    active = space;
+    uint64_t *table = space ? space->table : root;
+    __asm__ volatile ("mov %0, %%cr3" :: "r"(table) : "memory");
+}
+
+bool vmm_private_alloc(uint64_t va)
+{
+    PREEMPT_GUARD();
+    if (!active || va < PRIVATE_BASE || va >= PRIVATE_END || va % PAGE_SIZE)
+        return false;
+    uint64_t *page = zeroed_page();
+    if (!page)
+        return false;
+    struct path path;
+    if (!walk(active->table, va, true, &path) || (*path.entry[3] & PRESENT)) {
+        KASSERT(page_free((uintptr_t)page));
+        return false;
+    }
+    *path.entry[3] = (uintptr_t)page | PRESENT | WRITABLE | NX;
+    invalidate(va);
+    return true;
+}
+
+void vmm_space_destroy(struct address_space *space)
+{
+    PREEMPT_GUARD();
+    KASSERT(space && space != active);
+    struct address_space **link = &spaces;
+    while (*link != space) {
+        KASSERT(*link);
+        link = &(*link)->next;
+    }
+    *link = space->next;
+
+    // The private window fits exactly one leaf table. All other root
+    // entries belong to the kernel and outlive this address space.
+    _Static_assert(PRIVATE_BASE % (512 * PAGE_SIZE) == 0 &&
+                   PRIVATE_END - PRIVATE_BASE == 512 * PAGE_SIZE, "private window");
+    struct path path;
+    if (walk(space->table, PRIVATE_BASE, false, &path)) {
+        for (unsigned i = 0; i < ENTRIES; ++i) {
+            uint64_t entry = path.table[3][i];
+            if (entry & PRESENT)
+                KASSERT(page_free(entry & ADDRESS));
+        }
+        for (unsigned level = 3; level; --level)
+            KASSERT(page_free((uintptr_t)path.table[level]));
+    }
+    KASSERT(page_free((uintptr_t)space->table));
+    *space = (struct address_space){0};
 }

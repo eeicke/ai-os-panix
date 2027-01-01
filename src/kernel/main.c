@@ -21,7 +21,7 @@ void kernel_main(const struct boot_info *boot)
     if (!pmm_init(boot))
         panic("No usable physical memory");
     log_debug("Physical page allocator initialized");
-    if (!vmm_init())
+    if (!vmm_init(boot))
         panic("Virtual memory initialization failed");
     log_debug("Virtual memory initialized");
     log_info("Hello World from Panix");
