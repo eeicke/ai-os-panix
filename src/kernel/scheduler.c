@@ -1,3 +1,4 @@
+#include "preempt.h"
 #include "scheduler.h"
 #include "context.h"
 #include "irq.h"
@@ -27,7 +28,11 @@ static struct thread *current, *head, *tail, *retired;
 
 static struct thread *idle;
 
-static void wake_sleepers(void);
+enum { QUANTUM = 5 };
+static unsigned ticks_left, protected_depth;
+static bool pending;
+
+static void scheduler_tick(void);
 
 void scheduler_init(void)
 {
@@ -36,7 +41,7 @@ void scheduler_init(void)
     current->owner = &kernel;
     current->state = RUNNING;
     kernel.count = 1;
-    timer_set_tick_handler(wake_sleepers);
+    timer_set_tick_handler(scheduler_tick);
 }
 
 struct process *process_current(void)
@@ -80,12 +85,16 @@ static void enqueue(struct thread *t)
 
 // A bounded scan of 15 worker slots keeps IRQ work predictable. Relative
 // countdowns also work across timer_ticks() wraparound.
-static void wake_sleepers(void)
+static void scheduler_tick(void)
 {
     for (unsigned i = 1; i < PROCESS_THREAD_LIMIT; ++i) {
         struct thread *t = &kernel.threads[i];
         if (t->state == SLEEPING && --t->remaining == 0)
             enqueue(t);
+    }
+    if (idle && current != idle && !pending && --ticks_left == 0) {
+        ticks_left = QUANTUM;
+        pending = head != 0;
     }
 }
 
@@ -111,17 +120,15 @@ static _Noreturn void start_thread(void)
 
 bool thread_create(struct process *owner, thread_entry entry, void *arg)
 {
+    PREEMPT_GUARD();
     KASSERT(current && !irq_in_handler());
     if (owner != &kernel || !entry)
         return false;
-    uint64_t flags = irq_save();
     unsigned slot = 1;
     while (slot < PROCESS_THREAD_LIMIT && owner->threads[slot].state != FREE)
         ++slot;
-    if (slot == PROCESS_THREAD_LIMIT) {
-        irq_restore(flags);
+    if (slot == PROCESS_THREAD_LIMIT)
         return false;
-    }
 
     struct thread *t = &owner->threads[slot];
     t->owner = owner;
@@ -134,13 +141,14 @@ bool thread_create(struct process *owner, thread_entry entry, void *arg)
                 KASSERT(page_free(pa));
             release_pages(base, i);
             t->owner = 0;
-            irq_restore(flags);
             return false;
         }
     }
     t->entry = entry;
     t->arg = arg;
     t->context = context_create((void *)(base + THREAD_STACK_PAGES * PAGE_SIZE), start_thread);
+    // The tick scan ignores FREE slots. Publish only the completed stack.
+    uint64_t flags = irq_save();
     ++owner->count;
     enqueue(t);
     irq_restore(flags);
@@ -162,13 +170,44 @@ static void dispatch(void)
         current = idle;
     }
     current->state = RUNNING;
+    pending = false;
+    ticks_left = QUANTUM;
     context_switch(&old->context, current->context);
     reap();
 }
 
+void scheduler_irq_exit(void)
+{
+    if (pending && !protected_depth) {
+        enqueue(current);
+        dispatch();
+    }
+}
+
+bool preempt_disable(void)
+{
+    // Already serialized during boot, stack reclamation and panic output.
+    if (!irq_enabled())
+        return false;
+    uint64_t flags = irq_save();
+    ++protected_depth;
+    irq_restore(flags);
+    return true;
+}
+
+void preempt_restore(bool *active)
+{
+    if (!*active)
+        return;
+    uint64_t flags = irq_save();
+    --protected_depth;
+    scheduler_irq_exit();
+    irq_restore(flags);
+}
+
 _Noreturn void scheduler_run(void)
 {
-    KASSERT(current == &kernel.threads[0] && !irq_in_handler());
+    KASSERT(current == &kernel.threads[0] && !irq_in_handler() && !protected_depth);
     irq_save();
     idle = current;
     for (;;) {
@@ -181,7 +220,7 @@ _Noreturn void scheduler_run(void)
 
 void thread_sleep(uint64_t ticks)
 {
-    KASSERT(current && current != &kernel.threads[0] && !irq_in_handler());
+    KASSERT(current && current != &kernel.threads[0] && !irq_in_handler() && !protected_depth);
     if (!ticks)
         return;
     uint64_t flags = irq_save();
@@ -193,7 +232,7 @@ void thread_sleep(uint64_t ticks)
 
 void thread_yield(void)
 {
-    KASSERT(current && !irq_in_handler());
+    KASSERT(current && !irq_in_handler() && !protected_depth);
     uint64_t flags = irq_save();
     if (head) {
         enqueue(current);
@@ -204,7 +243,7 @@ void thread_yield(void)
 
 _Noreturn void thread_exit(void)
 {
-    KASSERT(current && current != &kernel.threads[0] && !irq_in_handler());
+    KASSERT(current && current != &kernel.threads[0] && !irq_in_handler() && !protected_depth);
     irq_save();
     current->state = DEAD;
     retired = current;

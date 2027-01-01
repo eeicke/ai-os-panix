@@ -1,3 +1,4 @@
+#include "preempt.h"
 #include "bootinfo.h"
 #include "pmm.h"
 
@@ -62,6 +63,7 @@ bool pmm_init(const struct boot_info *boot)
 
 uint64_t page_alloc(void)
 {
+    PREEMPT_GUARD();
     for (struct region *r = regions; r; r = r->next) {
         while (r->hint < r->count) {
             uint64_t i = r->hint++;
@@ -77,6 +79,7 @@ uint64_t page_alloc(void)
 
 bool page_free(uint64_t address)
 {
+    PREEMPT_GUARD();
     if (address % PAGE_SIZE)
         return false;
     for (struct region *r = regions; r; r = r->next) {

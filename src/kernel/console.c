@@ -1,3 +1,4 @@
+#include "preempt.h"
 #include "console.h"
 #include "font.h"
 #include "platform.h"
@@ -65,6 +66,7 @@ static void draw(char ch)
 
 void console_write(const char *text)
 {
+    PREEMPT_GUARD();
     serial_write(text);
     if (!pixels)
         return;

@@ -22,3 +22,6 @@ void thread_yield(void);
 // Worker threads only, with the timer running. Zero returns immediately.
 void thread_sleep(uint64_t ticks);
 _Noreturn void thread_exit(void);
+
+// Architecture hook after the outermost device IRQ, with interrupts masked.
+void scheduler_irq_exit(void);

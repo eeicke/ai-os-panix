@@ -1,3 +1,4 @@
+#include "scheduler.h"
 #include "irq.h"
 #include <stdint.h>
 #include "pic.h"
@@ -15,6 +16,13 @@ uint64_t irq_save(void)
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
     return flags;
+}
+
+bool irq_enabled(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags) :: "memory");
+    return flags & (1u << 9);
 }
 
 void irq_enable(void)
@@ -98,5 +106,7 @@ void irq_dispatch(unsigned line)
     else
         pic_set_mask(line, true);
     pic_eoi(line);
-    --depth;
+    // The interrupt frame stays on this thread's stack until iretq.
+    if (--depth == 0)
+        scheduler_irq_exit();
 }

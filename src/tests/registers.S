@@ -31,3 +31,27 @@ check_registers:
     pop %rbp
     ret
 .section .note.GNU-stack,"",@progbits
+
+.text
+.global spin_until_stopped
+# Keep caller-saved registers live across arbitrary interrupt boundaries.
+spin_until_stopped:
+    mov %rdi, %r8
+    not %r8
+    mov %rdi, %r11
+    mov %rsi, %rax
+1:  cmp %rdi, %r11
+    jne 2f
+    cmp %rsi, %rax
+    jne 2f
+    mov %r8, %rcx
+    not %rcx
+    cmp %rdi, %rcx
+    jne 2f
+    incq (%rdi)
+    cmpb $0, (%rsi)
+    je 1b
+    mov $1, %eax
+    ret
+2:  xor %eax, %eax
+    ret

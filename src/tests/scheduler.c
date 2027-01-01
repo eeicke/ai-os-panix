@@ -1,3 +1,4 @@
+#include "preempt.h"
 #include "bootinfo.h"
 #include "irq.h"
 #include "log.h"
@@ -45,6 +46,42 @@ static void immediate(void *arg)
     ++finished;
 }
 
+static volatile uint64_t progress[2];
+static volatile bool stop;
+extern int spin_until_stopped(volatile uint64_t *counter, volatile bool *done);
+
+static void spinner(void *arg)
+{
+    KASSERT(spin_until_stopped(&progress[(uintptr_t)arg], &stop));
+    KASSERT(interrupts_enabled() && !irq_in_handler());
+}
+
+static void test_preemption(void)
+{
+    {
+        PREEMPT_GUARD();
+        for (uintptr_t i = 0; i < 2; ++i)
+            KASSERT(thread_create(owner, spinner, (void *)i));
+        uint64_t before = timer_ticks();
+        while (timer_ticks() - before < 7)
+            __asm__ volatile ("pause");
+        KASSERT(!progress[0] && !progress[1]);
+    }
+    // The deferred rotation must run both workers before returning here.
+    KASSERT(progress[0] && progress[1] && interrupts_enabled());
+    for (unsigned round = 0; round < 4; ++round) {
+        uint64_t a = progress[0], b = progress[1];
+        uint64_t before = timer_ticks();
+        thread_sleep(3);
+        uint64_t elapsed = timer_ticks() - before;
+        KASSERT(elapsed >= 3 && elapsed <= 13);
+        KASSERT(progress[0] > a && progress[1] > b);
+    }
+    stop = true;
+    while (process_thread_count(owner) > 2)
+        thread_yield();
+}
+
 static unsigned started, awake;
 static uint64_t start;
 
@@ -76,6 +113,7 @@ static void sleeper(void *arg)
         uint64_t before = timer_ticks();
         thread_sleep(2);
         KASSERT(timer_ticks() - before >= 2 && interrupts_enabled());
+        test_preemption();
         log_info("Scheduler tests passed");
         __asm__ volatile ("outb %0, $0xf4" :: "a"((unsigned char)0x10));
     }

@@ -1,3 +1,4 @@
+#include "preempt.h"
 #include "console.h"
 #include "log.h"
 
@@ -5,12 +6,14 @@ static enum log_level minimum_level = LOG_INFO;
 
 void log_set_level(enum log_level minimum)
 {
+    PREEMPT_GUARD();
     if ((unsigned)minimum <= LOG_PANIC)
         minimum_level = minimum;
 }
 
 static void write_line(enum log_level level, const char *message, const char *suffix)
 {
+    PREEMPT_GUARD();
     static const char *const prefixes[] = {
         [LOG_DEBUG] = "[DEBUG] ",
         [LOG_INFO]  = "[INFO] ",

@@ -8,6 +8,7 @@ void irq_restore(uint64_t flags);
 void irq_enable(void);
 // Called with interrupts masked. Atomically enable and wait, then mask again.
 void irq_wait(void);
+bool irq_enabled(void);
 bool irq_in_handler(void);
 
 // One handler per device line. Registration leaves the line masked.

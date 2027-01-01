@@ -52,7 +52,7 @@ build/kernel.elf build/test-vmm.elf build/test-timer.elf build/test-irq.elf buil
                   kernel/keyboard.h $(ARCH_DIR)/keyboard.c \
                   kernel/irq.h $(ARCH_DIR)/irq.c $(ARCH_DIR)/io.h \
                   $(ARCH_DIR)/pic.c $(ARCH_DIR)/pic.h \
-                  kernel/scheduler.c kernel/scheduler.h kernel/context.h $(ARCH_DIR)/context.S \
+                  kernel/scheduler.c kernel/scheduler.h kernel/preempt.h kernel/context.h $(ARCH_DIR)/context.S \
                   kernel/timer.h $(ARCH_DIR)/pit.c \
                   kernel/panic.c kernel/panic.h \
                   kernel/vmm.h $(ARCH_DIR)/vmm.c \

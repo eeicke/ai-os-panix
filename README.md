@@ -39,7 +39,7 @@ Run these commands from `src/`.
 | `make build` | Build the OS image. |
 | `make run` | Boot in QEMU with a serial terminal. |
 | `make run-gui` | Open the QEMU display and mirror console output to the terminal. |
-| `make -s test-scheduler` | Verify context switches, stack cleanup, timed sleep and idle wakeups in QEMU. |
+| `make -s test-scheduler` | Verify context switches, stack cleanup, timed sleep, idle wakeups and preemption in QEMU. |
 | `make -s test-timer` | Verify repeated PIT interrupts in QEMU and exit automatically. |
 | `make -s test-irq` | Test PIC routing, masking and IRQ handlers with the PIT and RTC in QEMU. |
 | `make -s test-keyboard` | Verify PS/2 and serial input with the normal kernel image. |
@@ -54,14 +54,21 @@ framebuffer console displays printable ASCII, wraps and scrolls automatically,
 and shows an underline cursor. It uses the firmware's current RGBX or BGRX
 mode. If neither is available, the serial console still works.
 
-## Cooperative scheduling
+## Preemptive scheduling
 
 The kernel process owns the boot thread and up to 15 workers. After startup,
 the boot thread becomes idle and halts the CPU whenever the ready queue is
 empty. The console runs as a worker and sleeps for one tick when neither input
 source has data.
 
-The 100 Hz timer makes sleeping workers ready. A running worker keeps the CPU
-until it yields, sleeps or exits. Workers doing long computations should call
-`thread_yield()` periodically. Use `thread_sleep(ticks)` to wait for timer ticks
+The 100 Hz timer makes sleeping workers ready. After `scheduler_run()`,
+workers rotate in FIFO order every five ticks (about 50 ms) when another
+worker is ready. Call `thread_yield()` to give up the CPU early.
+Use `thread_sleep(ticks)` to wait for timer ticks
 while allowing other workers to run. A zero-length sleep returns immediately.
+
+Use `PREEMPT_GUARD()` from `preempt.h` for short sections that share data
+between workers on the single CPU. Interrupts continue to run. A pending
+switch runs when the outermost guard ends. Never yield, sleep or exit inside
+a guard. For data shared with IRQ handlers, use `irq_save()` and
+`irq_restore()` around the smallest possible update.

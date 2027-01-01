@@ -1,3 +1,4 @@
+#include "preempt.h"
 #include <cpuid.h>
 #include "pmm.h"
 #include "vmm.h"
@@ -122,16 +123,19 @@ static bool install(uint64_t va, uint64_t pa, unsigned flags, bool create)
 
 bool vmm_map(uint64_t va, uint64_t pa, unsigned flags)
 {
+    PREEMPT_GUARD();
     return install(va, pa, flags, true);
 }
 
 bool vmm_remap(uint64_t va, uint64_t pa, unsigned flags)
 {
+    PREEMPT_GUARD();
     return install(va, pa, flags, false);
 }
 
 bool vmm_lookup(uint64_t va, uint64_t *pa, unsigned *flags)
 {
+    PREEMPT_GUARD();
     struct path path;
     if (!walk(va, false, &path))
         return false;
@@ -147,12 +151,14 @@ bool vmm_lookup(uint64_t va, uint64_t *pa, unsigned *flags)
 
 bool vmm_protect(uint64_t va, unsigned flags)
 {
+    PREEMPT_GUARD();
     uint64_t pa;
     return vmm_lookup(va, &pa, 0) && vmm_remap(va, pa, flags);
 }
 
 bool vmm_unmap(uint64_t va)
 {
+    PREEMPT_GUARD();
     struct path path;
     if (va % PAGE_SIZE || !walk(va, false, &path) || !(*path.entry[3] & PRESENT))
         return false;
